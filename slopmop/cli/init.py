@@ -233,18 +233,16 @@ def _disable_non_applicable(
             if not detected.get("has_dart") and gate_name.endswith(dart_suffix):
                 gate_config["enabled"] = False
 
-    # Apply detected test dirs to untested-code.py gate
+    # Record the detected test dirs once, at the project level, where every
+    # gate that reads test_dirs inherits it (_PROJECT_INHERITED_KEYS in
+    # core/registry.py). This used to write only into untested-code.py, which
+    # left coverage-gaps.py, just-this-once.py and bogus-tests.py falling back
+    # to their own ["tests"] default: on a repo laid out with test/ those three
+    # searched a directory that does not exist, found nothing, skipped, and
+    # reported a pass (#383). Writing it per-gate would also have to be
+    # repeated for every future gate that reads the key, so it goes at the top.
     if detected["has_python"] and detected["test_dirs"]:
-        for cat_key in base_config:
-            section = _as_dict(base_config.get(cat_key))
-            if section is None:
-                continue
-            gates = _as_dict(section.get("gates"))
-            if gates is None:
-                continue
-            gate_cfg_any = _as_dict(gates.get("untested-code.py"))
-            if gate_cfg_any is not None:
-                gate_cfg_any["test_dirs"] = detected["test_dirs"]
+        base_config["test_dirs"] = detected["test_dirs"]
 
 
 def _apply_user_config(base_config: Dict[str, Any], config: Dict[str, Any]) -> None:
