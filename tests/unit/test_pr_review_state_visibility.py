@@ -296,9 +296,7 @@ class TestReviewStateEdgeCases:
             args=[], returncode=0, stdout=payload, stderr=""
         )
         with patch("subprocess.run", return_value=completed):
-            assert (
-                fetch_blocking_review_state(str(tmp_path), 389, "o", "r") == {}
-            )
+            assert fetch_blocking_review_state(str(tmp_path), 389, "o", "r") == {}
 
     def test_module_entry_shim_imports(self) -> None:
         """python -m slopmop.migrations must resolve to the runner."""
