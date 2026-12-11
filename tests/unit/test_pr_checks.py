@@ -192,6 +192,7 @@ class TestPRCommentsCheck:
             patch.object(check, "_detect_pr_number", return_value=123),
             patch.object(check, "_get_repo_info", return_value=("owner", "repo")),
             patch.object(check, "_get_unresolved_threads", return_value=[]),
+            patch.object(check, "_get_blocking_review_state", return_value={}),
         ):
             result = check.run(str(tmp_path))
 
