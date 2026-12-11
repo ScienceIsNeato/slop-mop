@@ -122,3 +122,46 @@ class TestStripShadowingInheritableDefaults:
 
     def test_migration_is_scheduled_for_upgrades_from_current_versions(self) -> None:
         assert MIGRATION_KEY in planned_upgrade_migrations("2.19.0", "2.20.0")
+
+
+class TestStripShadowingToleratesOddConfigs:
+    """A config can hold anything; the migration must not crash on it.
+
+    Config files are hand-edited, so every shape below is something a real one
+    can contain. A migration that raises here would abort an upgrade.
+    """
+
+    def test_top_level_that_is_not_an_object_is_ignored(self, tmp_path: Path) -> None:
+        path = tmp_path / CONFIG_FILE
+        path.write_text(json.dumps(["not", "an", "object"]), encoding="utf-8")
+        _strip_shadowing_inheritable_defaults(tmp_path)
+        assert json.loads(path.read_text(encoding="utf-8")) == ["not", "an", "object"]
+
+    def test_scalar_sections_and_malformed_gates_are_skipped(
+        self, tmp_path: Path
+    ) -> None:
+        original: Dict[str, Any] = {
+            # scalar top-level entries, as every real config has
+            "version": "1.0",
+            "swabbing_timeout": 20,
+            # a category whose gates block is not an object
+            "laziness": {"gates": "not-an-object"},
+            # a gate whose config is not an object
+            "deceptiveness": {"gates": {"bogus-tests.py": "not-an-object"}},
+            # a gate name no longer in the registry
+            "myopia": {"gates": {"gate-that-no-longer-exists": {"include_paths": []}}},
+            # and one real gate, to prove the pass still did its work
+            "overconfidence": {"gates": {GATE: {"include_paths": [], "timeout": 300}}},
+        }
+        path = _write_generated_config(tmp_path, original)
+        _strip_shadowing_inheritable_defaults(tmp_path)
+
+        after = _read_config(path)
+        assert after["version"] == "1.0"
+        assert after["swabbing_timeout"] == 20
+        assert after["laziness"]["gates"] == "not-an-object"
+        assert after["deceptiveness"]["gates"]["bogus-tests.py"] == "not-an-object"
+        unknown = after["myopia"]["gates"]["gate-that-no-longer-exists"]
+        assert unknown == {"include_paths": []}, "unknown gates are left untouched"
+        assert "include_paths" not in after["overconfidence"]["gates"][GATE]
+        assert after["overconfidence"]["gates"][GATE]["timeout"] == 300
