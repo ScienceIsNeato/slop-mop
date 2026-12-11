@@ -176,7 +176,7 @@ def describe_blocking_reviews(pr_number: int, review_state: Dict[str, Any]) -> s
         f"PR #{pr_number} is at CHANGES_REQUESTED and cannot merge.",
         "",
         "Resolving threads does not clear this: GitHub holds the verdict",
-        "until a new review lands or the stale one is dismissed.",
+        "until a new review lands or this one is dismissed.",
         "",
     ]
     reviews = blocking_reviews(review_state)
