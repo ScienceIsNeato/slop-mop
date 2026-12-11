@@ -20,6 +20,8 @@ from typing import Any, Dict, List, cast
 
 from slopmop.checks.timeouts import QUICK_COMMAND_TIMEOUT
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
+
+_VERDICT_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED"})
 from slopmop.core.run_context import current_run_level
 
 _REVIEW_STATE_QUERY = """
@@ -28,7 +30,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       reviewDecision
       headRefOid
-      reviews(last: 30, states: [CHANGES_REQUESTED, APPROVED, COMMENTED]) {
+      reviews(last: 30, states: [CHANGES_REQUESTED, APPROVED]) {
         nodes {
           state
           body
@@ -53,8 +55,10 @@ def fetch_blocking_review_state(
     the fix may already be in and what is needed is a re-review rather than
     more code.
 
-    An empty dict means the query failed. Callers must not read that as
-    "nothing is blocking" — it means nothing is known.
+    ``available`` is False when the lookup failed. Nothing else in the payload
+    is meaningful then: "I could not find out" is not "there is nothing to
+    find", and collapsing the two is how a gate ends up reporting a clearance
+    it never read. Callers must branch on it before reading ``reviews``.
     """
     try:
         result = subprocess.run(
@@ -77,7 +81,7 @@ def fetch_blocking_review_state(
             cwd=project_root,
         )
         if result.returncode != 0:
-            return {}
+            return _unavailable()
         pull_request = (
             json.loads(result.stdout)
             .get("data", {})
@@ -85,10 +89,10 @@ def fetch_blocking_review_state(
             .get("pullRequest", {})
         )
     except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
-        return {}
+        return _unavailable()
 
     if not pull_request:
-        return {}
+        return _unavailable()
 
     pr_data: Dict[str, Any] = cast(Dict[str, Any], pull_request)
     head_oid = str(pr_data.get("headRefOid") or "")
@@ -97,10 +101,14 @@ def fetch_blocking_review_state(
         List[Dict[str, Any]], reviews_block.get("nodes") or []
     )
 
-    # Only an author's latest review states their position: an earlier
-    # CHANGES_REQUESTED is superseded by their later approval.
+    # Only an author's latest *verdict* states their position. A later
+    # APPROVED clears an earlier change request; a COMMENTED note does not,
+    # because GitHub still holds the PR. Taking "latest review" literally let
+    # an informational follow-up silently clear a blocker.
     latest_by_author: Dict[str, Dict[str, Any]] = {}
     for node in review_nodes:
+        if node.get("state") not in _VERDICT_STATES:
+            continue
         author_block: Dict[str, Any] = cast(Dict[str, Any], node.get("author") or {})
         latest_by_author[str(author_block.get("login") or "unknown")] = node
 
@@ -121,10 +129,35 @@ def fetch_blocking_review_state(
         )
 
     return {
+        "available": True,
         "decision": str(pr_data.get("reviewDecision") or ""),
         "head_oid": head_oid,
         "reviews": blocking,
     }
+
+
+def _unavailable() -> Dict[str, Any]:
+    """A lookup that did not happen. Never confusable with a clean one."""
+    return {"available": False, "decision": "", "head_oid": "", "reviews": []}
+
+
+def is_available(review_state: Dict[str, Any]) -> bool:
+    """Whether the verdict was actually read."""
+    return bool(review_state.get("available"))
+
+
+def is_blocked(review_state: Dict[str, Any]) -> bool:
+    """Whether GitHub is holding the PR, however little we can attribute.
+
+    The reviews window is finite, so a CHANGES_REQUESTED decision can arrive
+    with no review we can name. The decision is the authority; the reviews are
+    only the explanation. Trusting the explanation over the authority is what
+    let a blocked PR report clean.
+    """
+    return bool(
+        blocking_reviews(review_state)
+        or review_state.get("decision") == "CHANGES_REQUESTED"
+    )
 
 
 def blocking_reviews(review_state: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -146,7 +179,18 @@ def describe_blocking_reviews(pr_number: int, review_state: Dict[str, Any]) -> s
         "until a new review lands or the stale one is dismissed.",
         "",
     ]
-    for review in blocking_reviews(review_state):
+    reviews = blocking_reviews(review_state)
+    if not reviews:
+        lines.append(
+            "  • GitHub reports changes requested, but no matching review "
+            "was returned."
+        )
+        lines.append(
+            "    The reviews window is finite; open the PR on GitHub to see "
+            "who is holding it."
+        )
+        return "\n".join(lines).rstrip()
+    for review in reviews:
         commit = str(review.get("commit") or "")[:7]
         author = review.get("author")
         if review.get("is_stale"):
@@ -177,6 +221,17 @@ def review_findings(pr_number: int, review_state: Dict[str, Any]) -> List[Findin
     in console output. SARIF permits location-less results.
     """
     reviews = blocking_reviews(review_state)
+    if not reviews:
+        # Blocked on the decision alone: still a blocker, just unattributable.
+        return [
+            Finding(
+                message=(
+                    f"PR #{pr_number} is at CHANGES_REQUESTED and cannot "
+                    "merge; no matching review was returned."
+                ),
+                level=FindingLevel.ERROR,
+            )
+        ]
     stale_only = all_stale(reviews)
     findings: List[Finding] = []
     for review in reviews:
@@ -200,6 +255,11 @@ def review_findings(pr_number: int, review_state: Dict[str, Any]) -> List[Findin
 
 def remediation(reviews: List[Dict[str, Any]]) -> str:
     """What to actually do, which differs for a stale verdict."""
+    if not reviews:
+        return (
+            "Open the PR on GitHub to see who requested changes, then get a "
+            "re-review or have the verdict dismissed."
+        )
     if all_stale(reviews):
         return (
             "Ask the reviewer to re-review, or dismiss the stale review on "
@@ -234,14 +294,40 @@ def no_threads_result(
     review_state = check._get_blocking_review_state(
         project_root, pr_number, owner, repo
     )
-    reviews = blocking_reviews(review_state)
-    if not reviews:
+
+    if not is_available(review_state):
+        # The one thing this gate must never do is report a clearance it did
+        # not read. A failed lookup is reported as a failed lookup.
+        return check._create_result(
+            status=CheckStatus.WARNED,
+            duration=duration,
+            output=(
+                f"PR #{pr_number}: no unresolved threads, but the review "
+                "verdict could not be read — this is not a clean result"
+            ),
+            fix_suggestion=(
+                "Check `gh auth status` and network access, then re-run. "
+                "Until the verdict is readable, the PR may still be blocked."
+            ),
+            findings=[
+                Finding(
+                    message=(
+                        f"Could not read the review verdict for PR "
+                        f"#{pr_number}; the PR may be blocked."
+                    ),
+                    level=FindingLevel.WARNING,
+                )
+            ],
+        )
+
+    if not is_blocked(review_state):
         return check._create_result(
             status=CheckStatus.PASSED,
             duration=duration,
             output=f"✅ PR #{pr_number} has no unresolved comment threads",
         )
 
+    reviews = blocking_reviews(review_state)
     stale_only = all_stale(reviews)
     fail_on_unresolved = check.config.get("fail_on_unresolved", True)
     if fail_on_unresolved and current_run_level() == "swab":

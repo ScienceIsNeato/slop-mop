@@ -51,7 +51,12 @@ class TestMigrationsRunInAFreshProcess:
         assert applied == ["m1"]
         command: List[Any] = run.call_args.args[0]
         assert command[0] == sys.executable, "must be a new interpreter"
-        assert command[1:3] == ["-m", "slopmop.migrations"]
+        assert command[1:4] == ["-I", "-m", "slopmop.migrations"], (
+            "the child must be isolated from the working directory: without "
+            "-I, running the upgrade inside a checkout that has slopmop/ on "
+            "disk lets `-m` import the checkout instead of the package that "
+            "was just installed, which is the mismatch this exists to avoid"
+        )
         assert "--from-version" in command and "2.19.0" in command
         assert "--to-version" in command and "2.20.0" in command
 

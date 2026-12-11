@@ -80,6 +80,7 @@ class TestBlockingReviewIsNotReportedClean:
         result = _run_with(
             tmp_path,
             {
+                "available": True,
                 "decision": "CHANGES_REQUESTED",
                 "head_oid": HEAD,
                 "reviews": [
@@ -105,6 +106,7 @@ class TestBlockingReviewIsNotReportedClean:
         result = _run_with(
             tmp_path,
             {
+                "available": True,
                 "decision": "CHANGES_REQUESTED",
                 "head_oid": HEAD,
                 "reviews": [
@@ -128,6 +130,7 @@ class TestBlockingReviewIsNotReportedClean:
         result = _run_with(
             tmp_path,
             {
+                "available": True,
                 "decision": "CHANGES_REQUESTED",
                 "head_oid": HEAD,
                 "reviews": [
@@ -149,6 +152,7 @@ class TestBlockingReviewIsNotReportedClean:
         result = _run_with(
             tmp_path,
             {
+                "available": True,
                 "decision": "CHANGES_REQUESTED",
                 "head_oid": HEAD,
                 "reviews": [
@@ -169,14 +173,29 @@ class TestBlockingReviewIsNotReportedClean:
 
     def test_clean_review_state_still_passes(self, tmp_path: Path) -> None:
         result = _run_with(
-            tmp_path, {"decision": "APPROVED", "head_oid": HEAD, "reviews": []}
+            tmp_path,
+            {
+                "available": True,
+                "decision": "APPROVED",
+                "head_oid": HEAD,
+                "reviews": [],
+            },
         )
         assert result.status == CheckStatus.PASSED
 
-    def test_unavailable_review_state_still_passes(self, tmp_path: Path) -> None:
-        """A failed query must not invent a blocker it cannot see."""
-        result = _run_with(tmp_path, {})
-        assert result.status == CheckStatus.PASSED
+    def test_unavailable_review_state_is_not_reported_as_clean(
+        self, tmp_path: Path
+    ) -> None:
+        """A failed query invents neither a blocker nor a clearance.
+
+        The original version of this test asserted PASSED here, which is how
+        the false pass survived its own regression suite: "do not invent a
+        blocker" is correct, but it does not license reporting clean. There
+        are three outcomes, not two, and the third is "unknown".
+        """
+        result = _run_with(tmp_path, {"available": False, "reviews": []})
+        assert result.status != CheckStatus.PASSED
+        assert "could not be read" in result.output
 
 
 class TestReviewStateParsing:
@@ -220,22 +239,23 @@ class TestReviewStateParsing:
         state = self._state(payload, tmp_path)
         assert [r["author"] for r in state["reviews"]] == ["bob"]
 
-    def test_failed_query_returns_empty(self, tmp_path: Path) -> None:
+    def test_failed_query_is_unavailable_not_clean(self, tmp_path: Path) -> None:
         check = PRCommentsCheck({})
         completed = subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr="boom"
         )
         with patch("subprocess.run", return_value=completed):
-            assert check._get_blocking_review_state(str(tmp_path), 389, "o", "r") == {}
+            state = check._get_blocking_review_state(str(tmp_path), 389, "o", "r")
+        assert state["available"] is False
 
-    def test_timeout_returns_empty(self, tmp_path: Path) -> None:
+    def test_timeout_is_unavailable_not_clean(self, tmp_path: Path) -> None:
         check = PRCommentsCheck({})
         with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("gh", 1)):
-            assert check._get_blocking_review_state(str(tmp_path), 389, "o", "r") == {}
+            state = check._get_blocking_review_state(str(tmp_path), 389, "o", "r")
+        assert state["available"] is False
 
-    def test_malformed_json_returns_empty(self, tmp_path: Path) -> None:
-        state = self._state("not json", tmp_path)
-        assert state == {}
+    def test_malformed_json_is_unavailable_not_clean(self, tmp_path: Path) -> None:
+        assert self._state("not json", tmp_path)["available"] is False
 
 
 class TestSeverityFollowsRunLevel:
@@ -247,6 +267,7 @@ class TestSeverityFollowsRunLevel:
     """
 
     _BLOCKING = {
+        "available": True,
         "decision": "CHANGES_REQUESTED",
         "head_oid": HEAD,
         "reviews": [
@@ -287,7 +308,7 @@ class TestSeverityFollowsRunLevel:
 
 
 class TestReviewStateEdgeCases:
-    def test_missing_pull_request_returns_empty(self, tmp_path: Path) -> None:
+    def test_missing_pull_request_is_unavailable(self, tmp_path: Path) -> None:
         """A query that resolves to no PR must not claim a clean verdict."""
         from slopmop.checks.pr.review_state import fetch_blocking_review_state
 
@@ -296,7 +317,8 @@ class TestReviewStateEdgeCases:
             args=[], returncode=0, stdout=payload, stderr=""
         )
         with patch("subprocess.run", return_value=completed):
-            assert fetch_blocking_review_state(str(tmp_path), 389, "o", "r") == {}
+            state = fetch_blocking_review_state(str(tmp_path), 389, "o", "r")
+        assert state["available"] is False
 
     def test_module_entry_shim_imports(self) -> None:
         """python -m slopmop.migrations must resolve to the runner."""
@@ -304,3 +326,95 @@ class TestReviewStateEdgeCases:
         from slopmop.migrations._runner import main
 
         assert shim.main is main
+
+
+class TestUnreadableVerdictIsNotAPass:
+    """A lookup that failed must never read as a clearance.
+
+    This is the bug the #386 fix originally reproduced in its own fix: an
+    empty payload flowed into "no blocking reviews" and came out PASSED,
+    contradicting the contract written in the same file.
+    """
+
+    def test_unavailable_state_does_not_pass(self, tmp_path: Path) -> None:
+        result = _run_with(tmp_path, {"available": False, "reviews": []})
+        assert result.status != CheckStatus.PASSED
+        assert "could not be read" in result.output
+        assert result.findings
+
+    def test_successful_lookup_with_no_reviews_still_passes(
+        self, tmp_path: Path
+    ) -> None:
+        """The legitimate clean case must stay clean."""
+        result = _run_with(
+            tmp_path, {"available": True, "decision": "APPROVED", "reviews": []}
+        )
+        assert result.status == CheckStatus.PASSED
+
+
+class TestDecisionIsTheAuthority:
+    def test_changes_requested_blocks_even_with_no_named_review(
+        self, tmp_path: Path
+    ) -> None:
+        """The reviews window is finite; the decision is not.
+
+        A reviewer buried past the window leaves CHANGES_REQUESTED with no
+        attributable review. Trusting the empty list over the decision would
+        pass a PR GitHub refuses to merge.
+        """
+        result = _run_with(
+            tmp_path,
+            {"available": True, "decision": "CHANGES_REQUESTED", "reviews": []},
+        )
+        assert result.status != CheckStatus.PASSED
+        assert result.findings
+
+
+class TestInformationalReviewDoesNotClearAVerdict:
+    @staticmethod
+    def _payload(states: list) -> str:
+        return json.dumps(
+            {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "reviewDecision": "CHANGES_REQUESTED",
+                            "headRefOid": HEAD,
+                            "reviews": {
+                                "nodes": [
+                                    {
+                                        "state": state,
+                                        "body": "",
+                                        "submittedAt": None,
+                                        "author": {"login": "alice"},
+                                        "commit": {"oid": HEAD},
+                                    }
+                                    for state in states
+                                ]
+                            },
+                        }
+                    }
+                }
+            }
+        )
+
+    def _state(self, payload: str, tmp_path: Path) -> dict:
+        from slopmop.checks.pr.review_state import fetch_blocking_review_state
+
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=payload, stderr=""
+        )
+        with patch("subprocess.run", return_value=completed):
+            return fetch_blocking_review_state(str(tmp_path), 389, "o", "r")
+
+    def test_commented_after_changes_requested_still_blocks(
+        self, tmp_path: Path
+    ) -> None:
+        """A follow-up note is not a change of position."""
+        state = self._state(self._payload(["CHANGES_REQUESTED", "COMMENTED"]), tmp_path)
+        assert [r["author"] for r in state["reviews"]] == ["alice"]
+
+    def test_approval_after_changes_requested_clears(self, tmp_path: Path) -> None:
+        """The existing behaviour must survive the fix."""
+        state = self._state(self._payload(["CHANGES_REQUESTED", "APPROVED"]), tmp_path)
+        assert state["reviews"] == []

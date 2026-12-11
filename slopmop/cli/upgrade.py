@@ -398,6 +398,13 @@ def _run_migrations_fresh(
     """
     command = [
         sys.executable,
+        # -I keeps the child off the working directory and off PYTHONPATH, so
+        # `-m` loads the package that was just installed. Without it, running
+        # the upgrade from inside a checkout that has slopmop/ on disk lets
+        # the child import the checkout and run the wrong migration set — the
+        # exact mismatch this function exists to avoid. The project root is
+        # passed explicitly, so isolation costs nothing.
+        "-I",
         "-m",
         f"{PACKAGE_NAME}.migrations",
         "--project-root",
