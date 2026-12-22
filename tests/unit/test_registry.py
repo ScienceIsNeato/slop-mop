@@ -1,5 +1,7 @@
 """Tests for check registry."""
 
+from typing import Any, Dict
+
 from slopmop.checks.base import BaseCheck, Flaw, GateCategory, GateLevel
 from slopmop.core.registry import CheckRegistry, get_registry
 from slopmop.core.result import CheckDefinition, CheckResult, CheckStatus
@@ -161,6 +163,90 @@ class TestCheckRegistry:
         # Invalid name format returns empty dict
         config = registry._extract_gate_config("invalid", full_config)
         assert config == {}
+
+    def test_project_level_test_dirs_reaches_every_gate_that_reads_it(self):
+        """A repo-wide ``test_dirs`` must reach all four gates that read it.
+
+        Four gates ask for ``test_dirs`` and each falls back to ``["tests"]``
+        on its own: untested-code.py, coverage-gaps.py, just-this-once.py and
+        bogus-tests.py. ``sm init`` only ever wrote the detected value into
+        untested-code.py, so a repo laid out with ``test/`` had the other
+        three look in a directory that does not exist, find no tests, skip —
+        and report a pass (#383).
+        """
+        registry = CheckRegistry()
+        full_config: Dict[str, Any] = {
+            "test_dirs": ["test"],
+            "overconfidence": {
+                "gates": {"untested-code.py": {}, "coverage-gaps.py": {}}
+            },
+            "myopia": {"gates": {"just-this-once.py": {}}},
+            "deceptiveness": {"gates": {"bogus-tests.py": {}}},
+        }
+
+        for gate in (
+            "overconfidence:untested-code.py",
+            "overconfidence:coverage-gaps.py",
+            "myopia:just-this-once.py",
+            "deceptiveness:bogus-tests.py",
+        ):
+            config = registry._extract_gate_config(gate, full_config)
+            assert config.get("test_dirs") == ["test"], (
+                f"{gate} ignored the project-level test_dirs and will fall "
+                f"back to ['tests'], skipping silently in a test/ repo"
+            )
+
+    def test_gate_local_test_dirs_beats_project_level(self):
+        """An explicit gate value still wins — inheritance only fills gaps."""
+        registry = CheckRegistry()
+        full_config: Dict[str, Any] = {
+            "test_dirs": ["test"],
+            "overconfidence": {
+                "gates": {"untested-code.py": {"test_dirs": ["acceptance"]}}
+            },
+        }
+
+        config = registry._extract_gate_config(
+            "overconfidence:untested-code.py", full_config
+        )
+        assert config["test_dirs"] == ["acceptance"]
+
+    def test_category_level_test_dirs_beats_project_level(self):
+        """Category sits between gate and project in the resolution chain."""
+        registry = CheckRegistry()
+        full_config: Dict[str, Any] = {
+            "test_dirs": ["test"],
+            "overconfidence": {
+                "test_dirs": ["integration"],
+                "gates": {"untested-code.py": {}},
+            },
+        }
+
+        config = registry._extract_gate_config(
+            "overconfidence:untested-code.py", full_config
+        )
+        assert config["test_dirs"] == ["integration"]
+
+    def test_project_level_inheritance_does_not_leak_other_keys(self):
+        """Only keys declared inheritable cross the project boundary.
+
+        A top-level ``threshold`` or ``enabled`` must not redefine unrelated
+        gates — the same scoping rule ``_CATEGORY_INHERITED_KEYS`` documents.
+        """
+        registry = CheckRegistry()
+        full_config: Dict[str, Any] = {
+            "test_dirs": ["test"],
+            "threshold": 10,
+            "enabled": False,
+            "overconfidence": {"gates": {"coverage-gaps.py": {"threshold": 80}}},
+        }
+
+        config = registry._extract_gate_config(
+            "overconfidence:coverage-gaps.py", full_config
+        )
+        assert config["threshold"] == 80
+        assert "enabled" not in config
+        assert config["test_dirs"] == ["test"]
 
     def test_get_single_check(self):
         """Test getting a single check instance."""

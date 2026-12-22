@@ -22,6 +22,10 @@ from slopmop.checks.base import (
     GateCategory,
     GateLevel,
 )
+from slopmop.checks.pr.review_state import (
+    fetch_blocking_review_state,
+    no_threads_result,
+)
 from slopmop.checks.timeouts import PROBE_TIMEOUT, QUICK_COMMAND_TIMEOUT
 from slopmop.constants import NOT_A_GIT_REPO, action_buff_inspect_pr
 from slopmop.core.result import CheckResult, CheckStatus, Finding
@@ -528,6 +532,16 @@ class PRCommentsCheck(BaseCheck):
 
         except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
             return []
+
+    def _get_blocking_review_state(
+        self, project_root: str, pr_number: int, owner: str, repo: str
+    ) -> Dict[str, Any]:
+        """Review verdict and blocking reviews — see ``review_state``.
+
+        Kept as a method so callers and tests have one seam for the whole
+        review-verdict lookup.
+        """
+        return fetch_blocking_review_state(project_root, pr_number, owner, repo)
 
     # Category keyword mappings for comment classification
     _COMMENT_CATEGORIES = [
@@ -1100,10 +1114,8 @@ class PRCommentsCheck(BaseCheck):
         duration = time.time() - start_time
 
         if not threads:
-            return self._create_result(
-                status=CheckStatus.PASSED,
-                duration=duration,
-                output=f"✅ PR #{pr_number} has no unresolved comment threads",
+            return no_threads_result(
+                self, project_root, pr_number, owner, repo, duration
             )
 
         return self._result_with_unresolved_threads(

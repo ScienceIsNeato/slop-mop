@@ -68,8 +68,31 @@ _CATEGORY_INHERITED_KEYS = frozenset(
         "exclude_dirs",
         "extra_exclude_paths",
         "include_paths",
+        "test_dirs",
     }
 )
+
+# Settings a project may declare once at the top level, for every gate beneath
+# every category. Same scoping rule as _CATEGORY_INHERITED_KEYS, one level up:
+# only keys that mean the same thing to every gate that reads them.
+#
+# `test_dirs` is the canonical case — where a repo keeps its tests is a fact
+# about the repo, not about a gate. Four gates ask for it and each falls back
+# to ["tests"] independently (untested-code.py, coverage-gaps.py,
+# just-this-once.py, bogus-tests.py), while `sm init` only ever wrote the
+# detected value into untested-code.py. A repo laid out with `test/` therefore
+# had the other three look in a directory that does not exist, find nothing,
+# skip, and report a pass — the project-level sibling of #357, and the reason
+# a gate can be green on a repo it never examined (#383).
+_PROJECT_INHERITED_KEYS = frozenset({"test_dirs"})
+
+# Every key that some level above a gate may supply. Config generation must not
+# materialize these into a gate's own section: inheritance fills a key only when
+# the gate has not named it, so writing the schema default turns "unset" into
+# "explicitly set" and no category or project value can ever reach the gate.
+# That is how the #357 fix came to pass its tests while doing nothing for any
+# repo whose config `sm init` had generated (#388).
+INHERITABLE_CONFIG_KEYS = _CATEGORY_INHERITED_KEYS | _PROJECT_INHERITED_KEYS
 
 
 def _merge_runtime_path_filters(
@@ -334,7 +357,13 @@ class CheckRegistry:
         one package had its whole tree formatted and committed anyway, because
         not one of those five settings reached a gate (#357).
 
-        Category values are defaults; anything the gate sets wins.
+        Project-level values are the same idea one level up (#383): a key in
+        ``_PROJECT_INHERITED_KEYS`` set at the top of the config reaches every
+        gate that reads it. Resolution runs gate -> category -> project, each
+        filling only what the level above left unset, with the gate's own
+        hardcoded default last.
+
+        Category and project values are defaults; anything the gate sets wins.
 
         Args:
             name: Check name in format 'category:check-name'
@@ -364,6 +393,15 @@ class CheckRegistry:
             if key in _CATEGORY_INHERITED_KEYS and key not in gate_config
         }
         gate_config.update(inherited)
+
+        # Project level fills what neither the gate nor its category named,
+        # so the chain reads gate -> category -> project -> gate's own default.
+        project_inherited = {
+            key: value
+            for key, value in full_config.items()
+            if key in _PROJECT_INHERITED_KEYS and key not in gate_config
+        }
+        gate_config.update(project_inherited)
 
         return gate_config
 

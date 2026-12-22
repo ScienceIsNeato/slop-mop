@@ -368,6 +368,81 @@ def _rename_dart_gates(project_root: Path) -> None:
 # ===================================================================
 
 
+def _strip_shadowing_inheritable_defaults(project_root: Path) -> None:
+    """Drop gate-local inheritable keys still sitting at their schema default.
+
+    Config generation used to materialize every schema field into each gate's
+    own section, inheritable scope keys included. Inheritance fills a key only
+    when the gate has not named it, so those written defaults turned "unset"
+    into "explicitly set" and shadowed every category- and project-level value
+    above them — which is why the #357 fix passed its tests and changed nothing
+    for any repo that had run ``sm init`` (#388).
+
+    Generation no longer writes them, but existing configs still carry them, so
+    the shadow outlives the fix until the stale keys are removed here.
+
+    Only values that still equal the gate's schema default are removed; anything
+    the user actually set is left alone. A deliberate gate-local ``[]`` meaning
+    "override my category to nothing" is indistinguishable from the default and
+    is therefore also dropped, restoring inheritance — the behaviour the key was
+    documented to have.
+    """
+    config_path = project_root / _CONFIG_FILE
+    if not config_path.exists():
+        return
+
+    try:
+        data: Dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return
+
+    if not isinstance(data, dict):
+        return
+
+    # Imported here, as the other registry-using migration does, to keep the
+    # check registry out of this module's import cycle.
+    from slopmop.checks import ensure_checks_registered
+    from slopmop.core.registry import INHERITABLE_CONFIG_KEYS, get_registry
+
+    ensure_checks_registered()
+    registry = get_registry()
+    changed = False
+
+    for category_key, section in data.items():
+        if not isinstance(section, dict):
+            continue
+        gates = cast(Dict[str, Any], section).get("gates")
+        if not isinstance(gates, dict):
+            continue
+
+        for gate_name, gate_cfg in cast(Dict[str, Any], gates).items():
+            if not isinstance(gate_cfg, dict):
+                continue
+
+            check_class = registry._check_classes.get(f"{category_key}:{gate_name}")
+            if check_class is None:
+                continue
+
+            try:
+                schema = check_class({}).get_full_config_schema()
+            except Exception:  # pragma: no cover - defensive
+                continue
+
+            defaults = {
+                field.name: field.default
+                for field in schema
+                if field.name in INHERITABLE_CONFIG_KEYS
+            }
+            typed_cfg = cast(Dict[str, Any], gate_cfg)
+            for key, default in defaults.items():
+                if key in typed_cfg and typed_cfg[key] == default:
+                    del typed_cfg[key]
+                    changed = True
+
+    if changed:
+        config_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 def _rename_swabbing_time(project_root: Path) -> None:
     """Rename config key swabbing_time → swabbing_timeout."""
     config_path = project_root / _CONFIG_FILE
@@ -504,6 +579,12 @@ _MIGRATIONS: List[UpgradeMigration] = [
         min_version="0.15.1",
         max_version="0.15.2",
         apply=lambda root: stamp_config_version(root, "0.15.2"),
+    ),
+    UpgradeMigration(
+        key="strip-shadowing-inheritable-defaults",
+        min_version="0.15.2",
+        max_version="2.20.0",
+        apply=_strip_shadowing_inheritable_defaults,
     ),
 ]
 

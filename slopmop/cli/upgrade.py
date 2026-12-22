@@ -14,13 +14,12 @@ import urllib.request
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, TypedDict, cast
+from typing import Any, Dict, List, Literal, Optional, TypedDict, cast
 
 from slopmop.checks.timeouts import HEAVY_TASK_TIMEOUT, SLOW_TOOL_TIMEOUT
 from slopmop.core.config import config_file_path, state_dir_path
 from slopmop.migrations import (
     planned_upgrade_migrations,
-    run_upgrade_migrations,
     stamp_config_version,
 )
 from slopmop.utils.proc import bounded_run
@@ -381,6 +380,62 @@ def _validate_upgraded_install(
     )
 
 
+def _run_migrations_fresh(
+    project_root: Path, from_version: str, to_version: str
+) -> List[str]:
+    """Run config migrations in the version that was just installed.
+
+    Calling ``run_upgrade_migrations`` directly here would run the *outgoing*
+    version's migration list: this module bound that function at import time,
+    and reinstalling the package on disk does not reload a module already in
+    ``sys.modules``. A migration shipped by the incoming version would be
+    invisible to the upgrade delivering it, and the version window excludes it
+    from later upgrades too, so it could never run at all.
+
+    Handing the work to a fresh process mirrors what post-upgrade validation
+    already does, and means every future migration runs under the code that
+    defined it rather than the code it replaced.
+    """
+    command = [
+        sys.executable,
+        # -I keeps the child off the working directory and off PYTHONPATH, so
+        # `-m` loads the package that was just installed. Without it, running
+        # the upgrade from inside a checkout that has slopmop/ on disk lets
+        # the child import the checkout and run the wrong migration set — the
+        # exact mismatch this function exists to avoid. The project root is
+        # passed explicitly, so isolation costs nothing.
+        "-I",
+        "-m",
+        f"{PACKAGE_NAME}.migrations",
+        "--project-root",
+        str(project_root),
+        "--from-version",
+        from_version,
+        "--to-version",
+        to_version,
+    ]
+    result = bounded_run(
+        command, capture_output=True, text=True, timeout=SLOW_TOOL_TIMEOUT
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise UpgradeError(
+            f"Config migrations failed after installing {to_version}: "
+            f"{detail or 'no output'}"
+        )
+
+    try:
+        payload = cast(Dict[str, Any], json.loads(result.stdout or "{}"))
+        applied = cast(List[str], payload.get("applied") or [])
+    except json.JSONDecodeError:
+        # The migrations ran; only the report is unreadable. Say so rather
+        # than claiming none were applied.
+        raise UpgradeError(
+            f"Config migrations returned unreadable output: {result.stdout!r}"
+        ) from None
+    return applied
+
+
 def _print_check_plan(
     *,
     install_type: str,
@@ -550,7 +605,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         )
         _run_upgrade_install(install_type, target_version)
         installed_version = _installed_version_fresh()
-        applied_migrations = run_upgrade_migrations(
+        applied_migrations = _run_migrations_fresh(
             project_root, current_version, installed_version
         )
         stamp_config_version(project_root, installed_version)

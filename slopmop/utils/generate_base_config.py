@@ -21,7 +21,11 @@ from slopmop import __version__  # noqa: E402
 from slopmop.checks import ensure_checks_registered  # noqa: E402
 from slopmop.checks.base import BaseCheck, ConfigField, GateCategory
 from slopmop.core.config import CONFIG_FILE
-from slopmop.core.registry import CheckRegistry, get_registry
+from slopmop.core.registry import (
+    INHERITABLE_CONFIG_KEYS,
+    CheckRegistry,
+    get_registry,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,15 +58,24 @@ def _config_field_to_schema(field: ConfigField) -> Dict[str, Any]:
 def generate_gate_config(check: BaseCheck) -> Dict[str, Any]:
     """Generate configuration section for a single gate.
 
+    Inheritable keys are deliberately left out. A gate inherits a scope key
+    from its category or from the project only when it has not named the key
+    itself, so writing the schema default here would turn "unset" into
+    "explicitly set" and permanently shadow every value above it. Omitting
+    them keeps the gate's own fallback as the effective default while leaving
+    the inheritance chain reachable (#388, and #383 via ``test_dirs``).
+
     Args:
         check: The check instance to generate config for
 
     Returns:
-        Dict with all config fields set to their defaults
+        Dict with config fields set to their defaults, minus inheritable keys
     """
     config: Dict[str, Any] = {}
 
     for field in check.get_full_config_schema():
+        if field.name in INHERITABLE_CONFIG_KEYS:
+            continue
         config[field.name] = field.default
 
     return config

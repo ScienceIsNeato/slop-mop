@@ -321,7 +321,7 @@ class TestUpgradeCommand:
         mock_print_plan.assert_called_once()
 
     @patch("slopmop.cli.upgrade._validate_upgraded_install")
-    @patch("slopmop.cli.upgrade.run_upgrade_migrations", return_value=[])
+    @patch("slopmop.cli.upgrade._run_migrations_fresh", return_value=[])
     @patch("slopmop.cli.upgrade._run_upgrade_install")
     @patch("slopmop.cli.upgrade._backup_upgrade_state")
     @patch("slopmop.cli.upgrade._validate_target_version")
@@ -392,7 +392,7 @@ class TestUpgradeCommand:
         assert "already at 0.9.0" in capsys.readouterr().out
 
     @patch("slopmop.cli.upgrade._validate_upgraded_install")
-    @patch("slopmop.cli.upgrade.run_upgrade_migrations", return_value=["m1"])
+    @patch("slopmop.cli.upgrade._run_migrations_fresh", return_value=["m1"])
     @patch("slopmop.cli.upgrade._run_upgrade_install")
     @patch("slopmop.cli.upgrade._backup_upgrade_state")
     @patch("slopmop.cli.upgrade._validate_target_version")
