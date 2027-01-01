@@ -38,7 +38,7 @@ from tests.integration.docker_manager import DockerManager, RunResult
 # ---------------------------------------------------------------------------
 FIXTURE_REFS: dict[str, str] = {
     # all-pass — Python + JS tests with assertions (gate passes)
-    "all-pass": "b312df8ab1a6b828bd543ad1c4f679df8acfdc7b",  # pragma: allowlist secret
+    "all-pass": "37e58e1e754772751180a85afd2a00aa6f69c643",  # pragma: allowlist secret
     # all-fail — Python slop + JS tests without assertions (gate fails)
     "all-fail": "6c25af58fb8b138f055e690944151810dd5b4eec",  # pragma: allowlist secret
     # mixed — Python slop + JS tests with assertions (gate passes)

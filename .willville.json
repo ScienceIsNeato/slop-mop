@@ -1,7 +1,7 @@
 {
   "agent": {
-    "status": "Making the checks run in git worktrees, and keeping them out of projects that never asked for them — PR #405 up",
-    "direction": "Get it merged, then cut 2.20.0 with this and the last two rounds of fixes",
-    "last_update": "2027-01-01T15:31:40Z"
+    "status": "Making CI own up to two checks that were failing without anyone seeing it",
+    "direction": "Green means green again, then cut 2.20.0",
+    "last_update": "2027-01-01T19:58:00Z"
   }
 }
