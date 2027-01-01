@@ -79,7 +79,8 @@ repo_uses_slopmop() {
     done
     grep -q "# MANAGED BY SLOP-MOP" "$common/hooks/pre-commit" 2>/dev/null && return 0
     # A monorepo may keep its config in a subfolder.
-    [[ -n "$(command git "$@" ls-files -- ':(top,glob)**/.sb_config.json' 2>/dev/null)" ]]
+    [[ -n "$(command git "$@" ls-files -- ':(top,glob)**/.sb_config.json' 2>/dev/null)" ]] && return 0
+    command git "$@" grep --cached -q '^\[tool\.slopmop[].]' -- ':(top,glob)**/pyproject.toml' 2>/dev/null
 }
 
 # Checks for environment-variable bypass attempts (SKIP=, PRE_COMMIT_ALLOW_NO_CONFIG).
@@ -123,6 +124,12 @@ check_hook_env_bypasses() {
     fi
 }
 
+# Git runs no hooks for these. Only the first option after "commit" is looked
+# at: a later "--dry-run" may be another option's value, such as a message.
+makes_no_commit() {
+    [[ "$1" == "-h" || "$1" == "--help" || "$1" == "--dry-run" ]]
+}
+
 # In a linked worktree, run the repo's slop-mop pre-commit hook when git won't.
 #
 # Worktrees share the main checkout's hooks, and git finds them by itself. But
@@ -148,7 +155,8 @@ run_worktree_gates() {
         [[ -x "$hook" ]] || exit 0
         grep -q "# MANAGED BY SLOP-MOP" "$hook" || exit 0
 
-        active="$(command git rev-parse --git-path hooks)/pre-commit"
+        # With the caller's options: -c core.hooksPath=... changes the answer.
+        active="$(command git "$@" -C "$top" rev-parse --git-path hooks 2>/dev/null)/pre-commit"
         [[ "$active" -ef "$hook" ]] && exit 0  # git will run it
         # So will slop-mop's own machine-wide hook, unless it was installed
         # before it learned about worktrees.
@@ -253,8 +261,8 @@ main() {
         esac
     done
 
-    if [[ "$git_command" == "commit" && "$first_option" != "-h" && "$first_option" != "--help" ]]; then
-        run_worktree_gates "${global_options[@]}" || exit 1
+    if [[ "$git_command" == "commit" ]]; then
+        makes_no_commit "$first_option" || run_worktree_gates "${global_options[@]}" || exit 1
     fi
 
     # Execute the actual git command, passing all arguments through unchanged.

@@ -195,16 +195,18 @@ def _is_usable_tool_path(path: Path) -> bool:
 
     try:
         with path.open("rb") as f:
-            first_line = f.readline(256).strip()
+            first_line = f.readline(256)
     except OSError:
         return False
 
     if not first_line.startswith(b"#!"):
         return True
 
+    # The kernel takes the line literally, so a Windows line ending becomes part
+    # of the interpreter's name, and an empty line names none.
     shebang = first_line[2:].decode("utf-8", errors="ignore").strip()
-    if not shebang:
-        return True
+    if not shebang or first_line.endswith(b"\r\n"):
+        return False
 
     parts = shebang.split()
     interpreter = parts[0]
@@ -213,10 +215,8 @@ def _is_usable_tool_path(path: Path) -> bool:
     if interpreter.endswith("/env") and len(parts) > 1:
         return shutil.which(parts[1]) is not None
 
-    if Path(interpreter).is_absolute():
-        return Path(interpreter).exists()
-
-    return shutil.which(interpreter) is not None
+    # A bare name is looked up in the current folder, never on PATH.
+    return Path(interpreter).is_absolute() and Path(interpreter).exists()
 
 
 def _find_in_project_venvs(name: str, root: Path) -> Optional[str]:

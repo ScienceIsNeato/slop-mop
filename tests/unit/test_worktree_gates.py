@@ -170,6 +170,21 @@ class TestWrapperRunsTheGatesGitSkips:
         assert result.returncode == 0, result.stderr
         assert checkouts.sm_runs() == ["linked"]
 
+    def test_hooks_folder_changed_for_one_command(self, checkouts: Checkouts):
+        """Git would have run the hook, had the command not pointed elsewhere."""
+        checkouts.install_repo_hook()
+        elsewhere = ["-c", f"core.hooksPath={checkouts.global_hooks}"]
+        args = [*elsewhere, "commit", "--allow-empty", "-m", "x"]
+        assert _git_in(checkouts.worktree, *args, wrapped=True).returncode == 0
+        assert checkouts.sm_runs() == ["linked"]
+
+    def test_a_message_is_not_mistaken_for_a_dry_run(self, checkouts: Checkouts):
+        checkouts.install_repo_hook()
+        checkouts.use_global_hook(CUSTOM_GLOBAL_HOOK)
+        args = ["commit", "--allow-empty", "-am", "--dry-run"]
+        _git_in(checkouts.worktree, *args, wrapped=True)
+        assert checkouts.sm_runs() == ["linked"]
+
 
 class TestWrapperStaysOutOfTheWay:
     def test_main_checkout_is_left_to_git(self, checkouts: Checkouts):
@@ -214,7 +229,9 @@ class TestWrapperStaysOutOfTheWay:
         assert _make_empty_commit(checkouts.worktree, wrapped=True).returncode == 0
         assert not marker.exists()
 
-    @pytest.mark.parametrize("args", [["status"], ["commit", "-h"]])
+    @pytest.mark.parametrize(
+        "args", [["status"], ["commit", "-h"], ["commit", "--dry-run"]]
+    )
     def test_commands_that_do_not_commit(self, checkouts: Checkouts, args: list[str]):
         checkouts.install_repo_hook()
         checkouts.use_global_hook(CUSTOM_GLOBAL_HOOK)
@@ -223,8 +240,11 @@ class TestWrapperStaysOutOfTheWay:
 
 
 class TestOurGlobalHookInAWorktree:
-    def test_gates_run(self, checkouts: Checkouts):
+    @pytest.mark.parametrize("config", [".sb_config.json", "pyproject.toml"])
+    def test_gates_run(self, checkouts: Checkouts, config: str):
         """The config file is uncommitted, so only the main checkout has it."""
+        (checkouts.main / ".sb_config.json").unlink()
+        (checkouts.main / config).write_text("[tool.slopmop]\n")
         checkouts.use_global_hook(_generate_hook_script("swab", global_install=True))
         _make_empty_commit(checkouts.worktree)
         assert checkouts.sm_runs() == ["linked"]
@@ -315,10 +335,12 @@ class TestWorktreeUsesTheProjectsTools:
         assert found == str(checkouts.worktree / "venv" / "bin" / "mypy")
 
     def test_pyright_is_given_the_main_checkouts_venv(self, checkouts: Checkouts):
+        """An empty ``venv`` is passed over, as it is when choosing a python."""
         (checkouts.main / "venv").mkdir()
+        _write_script(checkouts.main / ".venv" / "bin" / "python", "#!/bin/sh\n")
         parent, name = detect_venv_path(str(checkouts.worktree))
         assert parent is not None
-        assert (Path(parent).resolve(), name) == (checkouts.main.resolve(), "venv")
+        assert (Path(parent).resolve(), name) == (checkouts.main.resolve(), ".venv")
 
 
 def test_test_repos_ignore_the_repo_being_committed(

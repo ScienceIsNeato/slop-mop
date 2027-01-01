@@ -26,18 +26,16 @@ def fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A working copy of the tool, and nothing else, on PATH."""
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "path"))
-    _place_tool(tmp_path / "path" / "present", b"\x7fELF")
-    return _place_tool(tmp_path / "path" / "sometool", b"\x7fELF")
+    _place_tool(tmp_path / "path" / "present", b"#!/bin/sh\n")
+    return _place_tool(tmp_path / "path" / "sometool", b"#!/bin/sh\n")
 
 
 @pytest.mark.parametrize(
     "content",
     [
         pytest.param(b"\x7fELF binary", id="compiled"),
-        pytest.param(b"#!\n", id="empty shebang"),
         pytest.param(b"#!/bin/sh\n", id="interpreter exists"),
         pytest.param(b"#!/usr/bin/env present\n", id="env finds it"),
-        pytest.param(b"#!present\n", id="bare name on PATH"),
     ],
 )
 def test_runnable_venv_tool_is_used(tmp_path: Path, fallback: Path, content: bytes):
@@ -50,7 +48,9 @@ def test_runnable_venv_tool_is_used(tmp_path: Path, fallback: Path, content: byt
     [
         pytest.param(b"#!/gone/venv/bin/python\n", id="interpreter deleted"),
         pytest.param(b"#!/usr/bin/env absent\n", id="env cannot find it"),
-        pytest.param(b"#!absent\n", id="bare name not on PATH"),
+        pytest.param(b"#!present\n", id="bare name, never looked up on PATH"),
+        pytest.param(b"#!\n", id="empty shebang"),
+        pytest.param(b"#!/bin/sh\r\n", id="windows line ending"),
     ],
 )
 def test_broken_venv_tool_falls_back_to_path(

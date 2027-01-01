@@ -135,7 +135,7 @@ def detect_venv_path(project_root: str) -> tuple[Optional[str], Optional[str]]:
     main_checkout = main_worktree_root(Path(project_root))
     if main_checkout is not None:
         for venv_name in VENV_DIR_NAMES:
-            if (main_checkout / venv_name).exists():
+            if _find_python_in_venv(main_checkout / venv_name):
                 return str(main_checkout), venv_name
 
     virtual_env = os.environ.get("VIRTUAL_ENV")

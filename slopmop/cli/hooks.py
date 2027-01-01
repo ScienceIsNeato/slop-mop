@@ -52,10 +52,13 @@ if [ -x "$_sm_local" ] && ! grep -q "{SB_HOOK_MARKER}" "$_sm_local" 2>/dev/null;
     {delegate_run}
 fi
 # Only act in onboarded repos so every other repo is left alone. A worktree
-# lacks an uncommitted config file, so look in its main checkout as well.
-if [ ! -f "$_sm_root/.sb_config.json" ] \\
-    && ! {{ [ -f "$_sm_root/.git" ] && [ -f "$_sm_common/../.sb_config.json" ]; }} \\
-    && ! grep -q '^\\[tool\\.slopmop[].]' "$_sm_root/pyproject.toml" 2>/dev/null; then
+# lacks uncommitted config, so look in its main checkout as well.
+_sm_has_config() {{
+    [ -f "$1/.sb_config.json" ] \\
+        || grep -q '^\\[tool\\.slopmop[].]' "$1/pyproject.toml" 2>/dev/null
+}}
+if ! _sm_has_config "$_sm_root" \\
+    && ! {{ [ -f "$_sm_root/.git" ] && _sm_has_config "$_sm_common/.."; }}; then
     exit 0
 fi
 # --- end slop-mop global preamble ---

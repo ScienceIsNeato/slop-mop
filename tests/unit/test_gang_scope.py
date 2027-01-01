@@ -67,9 +67,7 @@ def _mypy_is_blocked(home: Path, cwd: Path, shell: str = "bash") -> bool:
     return blocked
 
 
-def _wrapped_git(
-    cwd: Path, *args: str, **env: str
-) -> subprocess.CompletedProcess[str]:
+def _wrapped_git(cwd: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", WRAPPER, *args],
         cwd=cwd,
@@ -138,10 +136,12 @@ class TestReposWithSlopMop:
             assert result.returncode == 1, options
             assert "STOP" in result.stdout
 
-    def test_config_in_a_subfolder_counts(self, home: Path):
+    @pytest.mark.parametrize("files", [CONFIG, PYPROJECT], ids=["json", "pyproject"])
+    def test_config_in_a_subfolder_counts(self, home: Path, files: dict[str, str]):
         repo = _new_repo(home / "mono")
         (repo / "app").mkdir()
-        (repo / "app" / ".sb_config.json").write_text("{}")
+        for name, text in files.items():
+            (repo / "app" / name).write_text(text)
         subprocess.run(["git", "add", "."], cwd=repo, check=True)
         assert _wrapped_git(repo, *EMPTY_COMMIT, "--no-verify").returncode == 1
         assert _mypy_is_blocked(home, repo / "app")
