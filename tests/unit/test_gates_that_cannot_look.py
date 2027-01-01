@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import patch
@@ -14,7 +15,12 @@ from slopmop.checks.javascript.coverage import JavaScriptCoverageCheck
 from slopmop.checks.javascript.inline_scripts import flag_inline_scripts
 from slopmop.checks.javascript.tests import JavaScriptTestsCheck
 from slopmop.core.executor import CheckExecutor
-from slopmop.core.result import CheckResult, CheckStatus, ExecutionSummary
+from slopmop.core.result import (
+    CheckResult,
+    CheckStatus,
+    ExecutionSummary,
+    SkipReason,
+)
 
 GATE = "overconfidence:untested-code.js"
 LONG_SCRIPT = "\n".join(f"let v{n} = {n};" for n in range(40))
@@ -62,7 +68,9 @@ class TestGatePointedAtCode:
         )
         assert [r.name for r in seen if r.failed] == [GATE]
 
-    @pytest.mark.parametrize("spelling", ["./web/", "web/**", "web/index.html"])
+    @pytest.mark.parametrize(
+        "spelling", ["./web/", "web/**", "web/index.html", "web/*.html", "**/*.html"]
+    )
     def test_other_ways_to_write_the_path(
         self, python_repo_with_a_page: Path, spelling: str
     ) -> None:
@@ -76,7 +84,9 @@ class TestGatePointedAtCode:
             ({"include_paths": []}, {}),
             # The whole repo, or a folder that is not there, points at nothing.
             ({"include_dirs": [".", "web"]}, {}),
+            ({"include_paths": ["**"]}, {}),
             ({"include_paths": ["gone"]}, {}),
+            ({"include_paths": ["web/*.htmx"]}, {}),
             # A category covers gates for every language.
             ({}, {"include_paths": ["web"]}),
         ],
@@ -103,7 +113,57 @@ def _flag(
     )
 
 
+def test_gates_that_need_it_are_held_back(tmp_path: Path) -> None:
+    """type-blindness.js needs the formatter, which has no package.json here."""
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "a.ts").write_text("let a = 1;\n")
+    (tmp_path / "tsconfig.json").write_text("{}")
+    ensure_checks_registered()
+    formatter = {"enabled": True, "include_paths": ["web"]}
+    config = {
+        "laziness": {"enabled": True, "gates": {"sloppy-formatting.js": formatter}},
+        "overconfidence": {
+            "enabled": True,
+            "gates": {"type-blindness.js": {"enabled": True}},
+        },
+    }
+    for remediation_order in (False, True):
+        executor = CheckExecutor(
+            process_results_in_remediation_order=remediation_order, fail_fast=False
+        )
+        summary = executor.run_checks(
+            str(tmp_path), ["overconfidence:type-blindness.js"], config
+        )
+        by_name = {result.name: result for result in summary.results}
+        assert by_name["laziness:sloppy-formatting.js"].failed
+        blocked = by_name["overconfidence:type-blindness.js"]
+        assert blocked.skip_reason is SkipReason.FAILED_DEPENDENCY
+
+
 class TestInlineScripts:
+    @pytest.mark.parametrize("scope", ["web/*.html", "**/*.html", "**", ".", "./web/"])
+    def test_scope_can_be_a_pattern(self, tmp_path: Path, scope: str) -> None:
+        page = f"<script>{LONG_SCRIPT}</script>"
+        result = _flag(tmp_path, page, include_paths=[scope])
+        assert result.status is CheckStatus.WARNED
+
+    def test_the_cache_sees_manifests_and_every_page_scanned(
+        self, tmp_path: Path
+    ) -> None:
+        # In a git repo, git decides what is a project file, so build/ counts.
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        check = JavaScriptTestsCheck({"include_paths": ["web"]})
+        page = tmp_path / "web" / "build" / "index.html"
+        page.parent.mkdir(parents=True)
+        page.write_text("<p>hi</p>")
+        (tmp_path / "package.json").write_text("{}")
+        seen = [check.cache_inputs(str(tmp_path))]
+        (tmp_path / "package.json").write_text('{"scripts": {"test": "false"}}')
+        seen.append(check.cache_inputs(str(tmp_path)))
+        page.write_text(f"<script>{LONG_SCRIPT}</script>")
+        seen.append(check.cache_inputs(str(tmp_path)))
+        assert len(set(seen)) == 3
+
     def test_a_pass_becomes_a_warning_naming_the_page(self, tmp_path: Path) -> None:
         result = _flag(tmp_path, f"<html>\n<script>\n{LONG_SCRIPT}\n</script></html>")
         assert result.status is CheckStatus.WARNED

@@ -132,6 +132,25 @@ def is_path_excluded(path: str | Path, raw_filters: Iterable[str]) -> bool:
     return False
 
 
+def path_in_scope(path: str | Path, scope: Iterable[str]) -> bool:
+    """Return whether a repo-relative path is one that *scope* names.
+
+    Entries are files, folders or globs. Unlike an exclude filter, a bare name
+    means that path from the repo root and not any folder so called.
+    """
+    rel_path = normalize_path_filter(str(path))
+    for raw in scope:
+        entry = normalize_path_filter(raw)
+        if entry in ("", "."):
+            return True
+        # Literal first: ``app/[id]`` is a folder in some frameworks.
+        if rel_path == entry or rel_path.startswith(f"{entry}/"):
+            return True
+        if any(ch in entry for ch in "*?[") and _glob_match(rel_path, entry):
+            return True
+    return False
+
+
 def ensure_slopmop_gitignored(project_root: Path) -> bool:
     """Idempotently add ``.slopmop/`` to the project's ``.gitignore``.
 

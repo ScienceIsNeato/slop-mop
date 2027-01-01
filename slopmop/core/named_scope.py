@@ -10,10 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, cast
 
-from slopmop.checks.base import NAMING_KEYS, BaseCheck
+from slopmop.checks.base import NAMING_KEYS, BaseCheck, iter_project_files
 from slopmop.core.gate_config import GateRef
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
-from slopmop.utils import as_str_list, normalize_path_filter
+from slopmop.utils import as_str_list, normalize_path_filter, path_in_scope
 
 
 def _named_for_gate(
@@ -35,13 +35,22 @@ def _named_for_gate(
         return []
     settings = cast(Dict[str, Any], entry)
     named = [
-        normalize_path_filter(value).removesuffix("/**")
+        normalize_path_filter(value)
         for key in NAMING_KEYS
         for value in as_str_list(settings.get(key))
     ]
-    if any(path in ("", ".", "**") for path in named):
+    if any(set(path) <= set("./*") for path in named):
         return []
-    return [path for path in named if (Path(project_root) / path).exists()]
+    return [path for path in named if _names_something(path, project_root)]
+
+
+def _names_something(path: str, project_root: str) -> bool:
+    if (Path(project_root) / path).exists():
+        return True
+    return any(ch in path for ch in "*?[") and any(
+        path_in_scope(file.relative_to(project_root), [path])
+        for file in iter_project_files(project_root, named_dirs=[path])
+    )
 
 
 def cannot_check_named_scope(

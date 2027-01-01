@@ -7,13 +7,15 @@ It is flagged rather than measured: only moving it to a file makes it testable.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from slopmop.checks.base import SOURCE_EXTENSIONS, BaseCheck, iter_project_files
+from slopmop.checks.base import BaseCheck, iter_project_files
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
-from slopmop.utils import as_str_list, normalize_path_filter
+from slopmop.utils import as_str_list, path_in_scope
 
 _HTML_EXTENSIONS = {".html", ".htm"}
 _SCRIPT_TYPES = {"", "module", "text/javascript", "application/javascript"}
@@ -49,23 +51,42 @@ class _InlineScripts(HTMLParser):
                 self.first_line = self.getpos()[0]
 
 
+def _read(page: Path) -> str:
+    try:
+        return page.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _scope(check: BaseCheck) -> List[str]:
-    """Paths the config points the gate at; a trailing glob means the folder."""
-    return [
-        normalize_path_filter(path).removesuffix("/**")
-        for path in as_str_list(check.config.get("include_paths"))
-    ]
+    return as_str_list(check.config.get("include_paths"))
+
+
+def _pages(check: BaseCheck, project_root: str) -> List[Tuple[str, Path]]:
+    """The HTML pages the gate is pointed at, by repo-relative name."""
+    scope = _scope(check)
+    found = iter_project_files(
+        project_root,
+        extensions=_HTML_EXTENSIONS,
+        exclude_dirs=set(as_str_list(check.config.get("exclude_dirs"))),
+        named_dirs=scope,
+    )
+    named = ((page.relative_to(project_root).as_posix(), page) for page in found)
+    return sorted((name, page) for name, page in named if path_in_scope(name, scope))
 
 
 def inline_script_cache_inputs(check: BaseCheck, project_root: str) -> Optional[str]:
-    """A fingerprint that also covers pages, which the project-wide one skips."""
-    from slopmop.core.cache import hash_file_scope
+    """The project-wide fingerprint plus the pages, which that one skips."""
+    from slopmop.core.cache import compute_fingerprint
 
     if not _scope(check):
         return None
-    return hash_file_scope(
-        project_root, ["."], {*SOURCE_EXTENSIONS, *_HTML_EXTENSIONS}, check.config
-    )
+    hasher = hashlib.sha256(compute_fingerprint(project_root).encode())
+    hasher.update(json.dumps(check.config, sort_keys=True, default=str).encode())
+    for name, page in _pages(check, project_root):
+        hasher.update(f"page:{name}\n".encode())
+        hasher.update(_read(page).encode())
+    return hasher.hexdigest()
 
 
 def flag_inline_scripts(
@@ -76,19 +97,12 @@ def flag_inline_scripts(
     Only for a gate pointed at a path: that is what makes a pass read as "this
     code was checked". A failure is left alone; it already needs attention.
     """
-    scope = _scope(check)
-    if not scope or result.status is not CheckStatus.PASSED:
+    if not _scope(check) or result.status is not CheckStatus.PASSED:
         return result
     findings: List[Finding] = []
-    for page in iter_project_files(
-        project_root,
-        extensions=_HTML_EXTENSIONS,
-        exclude_dirs=set(as_str_list(check.config.get("exclude_dirs"))),
-        include_dirs=scope,
-        named_dirs=scope,
-    ):
+    for name, page in _pages(check, project_root):
         scripts = _InlineScripts()
-        scripts.feed(page.read_text(encoding="utf-8", errors="replace"))
+        scripts.feed(_read(page))
         if scripts.lines >= _MIN_LINES:
             findings.append(
                 Finding(
@@ -97,7 +111,7 @@ def flag_inline_scripts(
                         "to this gate"
                     ),
                     level=FindingLevel.WARNING,
-                    file=Path(page).relative_to(project_root).as_posix(),
+                    file=name,
                     line=scripts.first_line,
                 )
             )
