@@ -30,6 +30,9 @@ def _code(source: str) -> str:
         "const t = `a } ${b} {`; KEEP();",
         "const t = `a ${b ? `}` : '}'} }`; KEEP();",
         "/* } */ KEEP(); // }",
+        "if (ready) /`}/.test(s); KEEP();",
+        "while (next(a, (b))) /[`{]/.exec(s); KEEP();",
+        "import'a}';export*from'b}';KEEP();",
     ],
 )
 def test_literals_and_comments_hide_their_braces(source: str) -> None:
@@ -48,6 +51,10 @@ def test_literals_and_comments_hide_their_braces(source: str) -> None:
         "const el = <br />; KEEP(); const b = <br />;",
         "const el = <A b={c} />; KEEP(); const d = <A b={c} />;",
         "const el = <a></a>; KEEP(); const b = <b></b>;",
+        "const n = x++ / 2; KEEP(); const q = x / 2;",
+        "const n = of / 2; KEEP(); const q = of / 2;",
+        "render(<p>Don't stop</p>); KEEP(); log('x');",
+        "render(<p>The dogs' toys</p>); KEEP();",
     ],
 )
 def test_a_slash_that_is_not_a_regex_hides_nothing(source: str) -> None:

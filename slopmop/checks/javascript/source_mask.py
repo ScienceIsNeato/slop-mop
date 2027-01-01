@@ -9,7 +9,9 @@ Masked text keeps its length and its newlines, so an offset or a line number in
 the mask is the same one in the source.
 
 This is a scanner, not a parser. A ``/`` is a regex or a division depending on
-what came before it, and that is decided from the previous token alone.
+what came before it, and that is decided from the previous token, plus whether
+a ``)`` closed a condition. JSX text is not recognized as such; an apostrophe in
+it is told from a string by the letter before it.
 """
 
 import re
@@ -20,8 +22,17 @@ from typing import List, NamedTuple, Optional
 # self-closing tag is the likelier reading.
 _REGEX_MAY_FOLLOW = frozenset("(,=:[!&|?{;+-*%^~")
 _REGEX_MAY_FOLLOW_WORD = re.compile(
-    r"(?<![\w$.])(?:return|typeof|case|in|of|delete|void|throw|new|else|do"
+    r"(?<![\w$.])(?:return|typeof|case|in|delete|void|throw|new|else|do"
     r"|yield|await|instanceof)$"
+)
+# ``if (ready) /x/.test(s)``: after these parentheses a statement begins.
+_CONDITION_KEYWORD = re.compile(r"(?<![\w$.])(?:if|while|for|for\s+await|with)\s*$")
+# Nothing but a keyword can touch the opening quote of a string, so in any other
+# word the quote is an apostrophe in JSX text.
+_WORD = re.compile(r"[\w$]+$")
+_QUOTE_MAY_FOLLOW_WORD = frozenset(
+    "return typeof case in of delete void throw new else do yield await instanceof "
+    "from import export default extends as".split()
 )
 _REGEX_LITERAL = re.compile(
     r"/(?![/*])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\\\[\n])+/[A-Za-z]*"
@@ -34,7 +45,7 @@ _QUOTED = {
 }
 _COMMENT = re.compile(r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)")
 _TEMPLATE_TEXT = re.compile(r"(?:\\[\s\S]|\$(?!\{)|[^`\\$])*")
-_PLAIN_CODE = re.compile(r"[^'\"`{}/]+")
+_PLAIN_CODE = re.compile(r"[^'\"`{}()/]+")
 _NOT_NEWLINE = re.compile(r"[^\n]")
 
 
@@ -55,6 +66,8 @@ def _regex_can_start(code_before: str) -> bool:
     before = code_before.rstrip()
     if not before:
         return True
+    if before.endswith(("++", "--")):
+        return False  # ``x++ / 2``; a regex cannot be incremented.
     return (
         before[-1] in _REGEX_MAY_FOLLOW
         or before.endswith("=>")
@@ -72,6 +85,8 @@ class _Masker:
         self.code: List[str] = []
         # One entry per ``${`` still open: the braces opened inside it.
         self.template_braces: List[int] = []
+        # One entry per open ``(``: whether it holds a condition.
+        self.conditions: List[bool] = []
         # Recent code, enough to decide what a slash means.
         self.recent = ""
 
@@ -113,18 +128,37 @@ class _Masker:
             self.template_braces[-1] += 1 if char == "{" else -1
         self._emit(self.pos + 1, None, char)
 
+    def _paren(self, char: str) -> None:
+        if char == "(":
+            self.conditions.append(bool(_CONDITION_KEYWORD.search(self.recent)))
+            self._emit(self.pos + 1, None, char)
+            return
+        ended_condition = self.conditions.pop() if self.conditions else False
+        self._emit(self.pos + 1, None, char)
+        if ended_condition:
+            self.recent = ";"
+
+    def _quote(self, char: str) -> None:
+        word = _WORD.search(self.source[max(0, self.pos - 24) : self.pos])
+        if word and word.group() not in _QUOTE_MAY_FOLLOW_WORD:
+            self._emit(self.pos + 1, None, " ")
+            return
+        match = _QUOTED[char].match(self.source, self.pos)
+        self._literal(match.end() if match else self.pos + 1)
+
     def run(self) -> MaskedSource:
         source = self.source
         while self.pos < len(source):
             char = source[self.pos]
             if char in _QUOTED:
-                match = _QUOTED[char].match(source, self.pos)
-                self._literal(match.end() if match else self.pos + 1)
+                self._quote(char)
             elif char == "`":
                 self._literal(self.pos + 1)
                 self._template_text()
             elif char in "{}":
                 self._brace(char)
+            elif char in "()":
+                self._paren(char)
             elif char == "/":
                 self._slash()
             else:
