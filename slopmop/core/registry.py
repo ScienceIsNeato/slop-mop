@@ -6,7 +6,7 @@ check discovery and configuration-based selection.
 
 import logging
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple, Type, cast
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Type, cast
 
 from slopmop.checks.base import BaseCheck, GateLevel, RemediationChurn
 from slopmop.checks.metadata import builtin_reasoning_for_check_class
@@ -364,6 +364,11 @@ class CheckRegistry:
         hardcoded default last.
 
         Category and project values are defaults; anything the gate sets wins.
+        A scope key that only repeats the gate's built-in default does not
+        count as set: ``sm init`` used to write all of them out, and those
+        copies hid every value above them (#388). Reading them as unset mends
+        every such config at once, with no file rewritten (#391). The cost is
+        that a gate cannot opt out of its category's scope with an empty list.
 
         Args:
             name: Check name in format 'category:check-name'
@@ -387,10 +392,11 @@ class CheckRegistry:
         # Get specific gate config
         gate_config = cast(Dict[str, Any], gates.get(gate_name, {})).copy()
 
+        unset = self._inheritable_keys_left_unset(name, gate_config)
         inherited = {
             key: value
             for key, value in cast(Dict[str, Any], cat_config).items()
-            if key in _CATEGORY_INHERITED_KEYS and key not in gate_config
+            if key in _CATEGORY_INHERITED_KEYS & unset
         }
         gate_config.update(inherited)
 
@@ -399,11 +405,28 @@ class CheckRegistry:
         project_inherited = {
             key: value
             for key, value in full_config.items()
-            if key in _PROJECT_INHERITED_KEYS and key not in gate_config
+            if key in _PROJECT_INHERITED_KEYS & unset and key not in inherited
         }
         gate_config.update(project_inherited)
 
         return gate_config
+
+    def _inheritable_keys_left_unset(
+        self, name: str, gate_config: Dict[str, Any]
+    ) -> FrozenSet[str]:
+        """Scope keys the gate does not name, or names at its own default."""
+        check_class = self._check_classes.get(name)
+        defaults: Dict[str, Any] = (
+            {f.name: f.default for f in _cached_check_schema_fields(check_class)}
+            if check_class is not None
+            else {}
+        )
+        return frozenset(
+            key
+            for key in INHERITABLE_CONFIG_KEYS
+            if key not in gate_config
+            or (key in defaults and gate_config[key] == defaults[key])
+        )
 
     def get_checks(self, names: List[str], config: Dict[str, Any]) -> List[BaseCheck]:
         """Get check instances by name.
