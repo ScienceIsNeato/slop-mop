@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from slopmop.checks.base import find_tool
+from slopmop.checks.constants import JS_SOURCE_EXTENSIONS
 from slopmop.checks.mixins import (
     _PYTHON_SOURCE_EXCLUDE_DIRS,
     discover_supabase_deno_test_glob,
@@ -14,7 +15,8 @@ from slopmop.checks.mixins import (
 
 # Tools required by specific checks: (tool_name, check_name, install_command)
 # Used during `sm init` to auto-disable checks whose tools aren't available.
-# find_tool() resolves these via project venv → .venv → VIRTUAL_ENV → PATH.
+# find_tool() resolves these via project venv → .venv → VIRTUAL_ENV → PATH →
+# slop-mop's own environment.
 #
 # Install commands reference pyproject.toml optional-dependency groups:
 #   lint      — black, isort, autoflake, flake8, ruff
@@ -307,7 +309,7 @@ def _detect_package_manager(project_root: Path) -> str:
     return "npm"
 
 
-_TEST_SOURCE_EXTS = {".py", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"}
+_TEST_SOURCE_EXTS = {".py", *JS_SOURCE_EXTENSIONS}
 
 
 def _dir_contains_test_sources(path: Path) -> bool:

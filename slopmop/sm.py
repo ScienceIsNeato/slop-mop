@@ -258,6 +258,7 @@ def _add_validation_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--quality-gates",
         "-g",
+        action="extend",  # Repeating -g adds gates; the default drops the earlier ones.
         nargs="+",
         metavar="GATE",
         help="Specific quality gates to run (comma-separated or space-separated)",

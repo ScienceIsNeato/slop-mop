@@ -5,7 +5,7 @@ import logging
 import os
 import shlex
 import time
-from typing import List, Optional, Tuple, cast
+from typing import List, Optional, Tuple
 
 from slopmop.checks.base import (
     BaseCheck,
@@ -15,6 +15,12 @@ from slopmop.checks.base import (
     GateCategory,
     RemediationChurn,
     ToolContext,
+    is_vendored_dir,
+    should_prune_dir,
+)
+from slopmop.checks.javascript.package_scripts import (
+    SHELL_OPERATORS,
+    load_package_scripts,
 )
 from slopmop.checks.mixins import JavaScriptCheckMixin
 from slopmop.checks.timeouts import DEFAULT_TOOL_TIMEOUT, SLOW_TOOL_TIMEOUT
@@ -23,7 +29,35 @@ from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 
 logger = logging.getLogger(__name__)
 
-_SHELL_OPERATORS = {"&&", "||", ";", "|"}
+_ESLINT_NO_CONFIG = "ESLint could not start: the project has no eslint.config.js"
+_ESLINT_NO_CONFIG_FIX = (
+    "Create one with: npm init @eslint/config@latest (ESLint 9 and later do not "
+    "read .eslintrc files)"
+)
+_VENV_NAMES = ("venv", ".venv")
+_VENV_SEARCH_DEPTH = 3
+
+
+def _virtualenv_dirs(project_root: str) -> List[str]:
+    """Python environments under the project, as posix paths relative to it.
+
+    ESLint and Prettier walk ``.`` and know nothing about Python, so a project
+    in both languages had its installed packages linted as its own code, and
+    reformatted by the auto-fix (#399).
+    """
+    found: List[str] = []
+    for dirpath, dirnames, _ in os.walk(project_root):
+        rel = os.path.relpath(dirpath, project_root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        keep: List[str] = []
+        for name in dirnames:
+            path = os.path.join(dirpath, name)
+            if name in _VENV_NAMES or is_vendored_dir(path):
+                found.append(os.path.relpath(path, project_root).replace(os.sep, "/"))
+            elif not should_prune_dir(name) and depth + 1 < _VENV_SEARCH_DEPTH:
+                keep.append(name)
+        dirnames[:] = keep
+    return sorted(found)
 
 
 class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
@@ -110,35 +144,6 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
         return True
 
     @staticmethod
-    def _load_package_scripts(project_root: str) -> dict[str, str]:
-        """Load package.json scripts, returning {} on parse errors."""
-        pkg_path = os.path.join(project_root, "package.json")
-        if not os.path.isfile(pkg_path):
-            return {}
-
-        try:
-            with open(pkg_path, encoding="utf-8") as fh:
-                pkg = json.load(fh)
-        except (json.JSONDecodeError, OSError):
-            return {}
-
-        if not isinstance(pkg, dict):
-            return {}
-
-        pkg_dict: dict[object, object] = cast(dict[object, object], pkg)
-        scripts_obj = pkg_dict.get("scripts", {})
-        if not isinstance(scripts_obj, dict):
-            return {}
-
-        scripts = cast(dict[object, object], scripts_obj)
-
-        typed_scripts: dict[str, str] = {}
-        for name, command in scripts.items():
-            if isinstance(name, str) and isinstance(command, str):
-                typed_scripts[name] = command
-        return typed_scripts
-
-    @staticmethod
     def _tool_args_from_tokens(tokens: List[str], tool: str) -> Optional[List[str]]:
         """Return argv after a direct tool invocation inside a script segment."""
         if not tokens:
@@ -180,7 +185,7 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
 
         segment: List[str] = []
         for token in tokens:
-            if token in _SHELL_OPERATORS:
+            if token in SHELL_OPERATORS:
                 if segment:
                     args = cls._tool_args_from_tokens(segment, tool)
                     if args is not None:
@@ -201,7 +206,7 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
         preferred_scripts: tuple[str, ...],
     ) -> List[str]:
         """Extract scoped tool args from package.json scripts when available."""
-        scripts = cls._load_package_scripts(project_root)
+        scripts = load_package_scripts(project_root)
         if not scripts:
             return []
 
@@ -297,6 +302,8 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
             },
         ):
             args.append(".")
+        for venv in _virtualenv_dirs(project_root):
+            args.extend(["--ignore-pattern", f"{venv}/"])
 
         if for_fix:
             args.append("--fix")
@@ -341,11 +348,14 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
             },
         ):
             args.append(".")
+        args.extend(f"!{venv}/**" for venv in _virtualenv_dirs(project_root))
 
         mode = "--write" if for_write else "--check"
         return [mode, *args]
 
-    def _node_fix_suggestion(self, project_root: str) -> str:
+    def _node_fix_suggestion(
+        self, project_root: str, *, eslint_has_config: bool = True
+    ) -> str:
         eslint_cmd = shlex.join(
             ["npx", "eslint", *self._get_node_eslint_args(project_root, for_fix=True)]
         )
@@ -356,6 +366,8 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
                 *self._get_node_prettier_args(project_root, for_write=True),
             ]
         )
+        if not eslint_has_config:
+            return f"{_ESLINT_NO_CONFIG_FIX}. Formatting: {prettier_cmd}"
         return f"Run: {eslint_cmd} && {prettier_cmd}"
 
     def auto_fix(self, project_root: str) -> bool:
@@ -556,8 +568,11 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
             output="\n".join(fail_parts),
             error=msg,
             fix_suggestion=(
-                "Run: deno lint --fix && deno fmt "
-                f"&& {self._node_fix_suggestion(project_root)[5:]}"
+                "Run: deno lint --fix && deno fmt && "
+                + (
+                    node_result.fix_suggestion
+                    or self._node_fix_suggestion(project_root)
+                ).removeprefix("Run: ")
             ),
             findings=all_findings or [Finding(message=msg, level=FindingLevel.ERROR)],
         )
@@ -701,7 +716,10 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
                 duration=duration,
                 output="\n".join(output_parts),
                 error=msg,
-                fix_suggestion=self._node_fix_suggestion(project_root),
+                fix_suggestion=self._node_fix_suggestion(
+                    project_root,
+                    eslint_has_config=eslint_result != _ESLINT_NO_CONFIG,
+                ),
                 findings=final_findings,
             )
 
@@ -725,6 +743,9 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
             timeout=DEFAULT_TOOL_TIMEOUT,
         )
 
+        if result.timed_out:
+            message = f"ESLint did not finish within {DEFAULT_TOOL_TIMEOUT}s"
+            return message, [Finding(message=message, level=FindingLevel.ERROR)]
         if not result.success and result.output.strip():
             # ESLint exits non-zero when no config is found — not a lint
             # failure, just an unconfigured project.  Don't count the
@@ -732,6 +753,14 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
             if "couldn't find a configuration file" in result.output.lower():
                 logger.debug("ESLint: no configuration file found — skipping")
                 return None, []
+            if "couldn't find an eslint.config" in result.output.lower():
+                said = result.output.strip()[:500]
+                return _ESLINT_NO_CONFIG, [
+                    Finding(
+                        message=f"{_ESLINT_NO_CONFIG}. ESLint said:\n{said}",
+                        level=FindingLevel.ERROR,
+                    )
+                ]
 
             findings: List[Finding] = []
             try:
@@ -761,7 +790,9 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
                     Finding(
                         message=(
                             "ESLint output could not be parsed as JSON. "
-                            "Raw output:\n" + result.stdout[:500]
+                            # output, not stdout: ESLint explains on stderr.
+                            "Raw output:\n"
+                            + result.output.strip()[:500]
                         ),
                         level=FindingLevel.ERROR,
                     )
@@ -803,6 +834,8 @@ class JavaScriptLintFormatCheck(BaseCheck, JavaScriptCheckMixin):
             timeout=DEFAULT_TOOL_TIMEOUT,
         )
 
+        if result.timed_out:
+            return f"Prettier did not finish within {DEFAULT_TOOL_TIMEOUT}s"
         if not result.success:
             return "Formatting issues found"
         return None

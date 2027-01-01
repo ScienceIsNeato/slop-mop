@@ -34,6 +34,7 @@ from slopmop.checks.base import (
     ToolContext,
 )
 from slopmop.checks.mixins import has_python_source_files
+from slopmop.core.gate_config import is_gate_enabled
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,22 @@ _LANGUAGE_DETECTORS: Dict[str, Callable[[Path], bool]] = {
 # ── Public helpers (exposed for testing) ──────────────────────────────
 
 
+def _would_run(full_name: str, config: Dict[str, Any], root: Path) -> bool:
+    """Whether enabling the gate would make it check anything in this repo.
+
+    Errs towards True: an unknown gate or a failed probe is still reported.
+    """
+    from slopmop.checks import ensure_checks_registered
+    from slopmop.core.registry import get_registry
+
+    ensure_checks_registered()
+    try:
+        check = get_registry().get_check(full_name, config)
+        return check is None or check.is_applicable(str(root))
+    except Exception:  # noqa: BLE001 — a broken probe must not hide the debt
+        return True
+
+
 def check_stale_applicability(
     root: Path,
     config: Dict[str, Any],
@@ -91,7 +108,9 @@ def check_stale_applicability(
 
     Returns one finding per language, not per gate, to keep output
     concise.  Gates already in *explicitly_disabled* are skipped
-    because they are reported separately.
+    because they are reported separately.  So are gates that could not run
+    here even if enabled: type-blindness.js without a tsconfig is off because
+    there is nothing for it to read, which no setting can clear (#400).
     """
     # Detect which languages the project currently has
     detected: Set[str] = {
@@ -103,6 +122,7 @@ def check_stale_applicability(
     # Walk flaw-based categories in config
     flaw_keys = {cat.key for cat in GateCategory}
     stale_by_lang: Dict[str, List[str]] = {}
+    categories_off: Set[str] = set()
 
     for cat_key in flaw_keys:
         cat_val_raw = config.get(cat_key)
@@ -110,7 +130,7 @@ def check_stale_applicability(
             continue
         cat_val: Dict[str, Any] = cast(Dict[str, Any], cat_val_raw)
 
-        cat_enabled: bool = bool(cat_val.get("enabled", False))
+        cat_enabled = cat_val.get("enabled") is not False
         gates_raw = cat_val.get("gates", {})
         if not isinstance(gates_raw, dict):
             continue
@@ -119,7 +139,6 @@ def check_stale_applicability(
         for gate_name, gate_cfg_raw in gates.items():
             if not isinstance(gate_cfg_raw, dict):
                 continue
-            gate_cfg: Dict[str, Any] = cast(Dict[str, Any], gate_cfg_raw)
 
             full_name = f"{cat_key}:{gate_name}"
 
@@ -127,24 +146,33 @@ def check_stale_applicability(
             if full_name in explicitly_disabled:
                 continue
 
-            # Is this gate effectively disabled?
-            gate_on: bool = bool(gate_cfg.get("enabled", False))
-            if cat_enabled and gate_on:
+            # Ask the rule the executor uses. A second copy here read a missing
+            # "enabled" as off, and warned about gates that were running.
+            if is_gate_enabled(config, full_name):
                 continue  # Gate is active — no debt
 
             # Does it match a language present in the project?
             for suffix, lang in _LANGUAGE_SUFFIXES.items():
-                if gate_name.endswith(suffix) and lang in detected:
+                if (
+                    gate_name.endswith(suffix)
+                    and lang in detected
+                    and _would_run(full_name, config, root)
+                ):
                     stale_by_lang.setdefault(lang, []).append(full_name)
+                    if not cat_enabled:
+                        categories_off.add(cat_key)
                     break
 
     findings: List[str] = []
     for lang in sorted(stale_by_lang):
         lang_gates = stale_by_lang[lang]
         names = ", ".join(sorted(lang_gates))
+        # A gate stays off while its category is, whatever its own flag says.
+        off = sorted(categories_off & {g.split(":")[0] for g in lang_gates})
+        first = f'set "enabled": true on {", ".join(off)}, then ' if off else ""
         findings.append(
             f"{len(lang_gates)} {lang} gate(s) disabled but {lang} "
-            f"code detected — consider re-running sm init ({names})"
+            f"code detected — {first}turn on with: sm config --enable <gate> ({names})"
         )
     return findings
 

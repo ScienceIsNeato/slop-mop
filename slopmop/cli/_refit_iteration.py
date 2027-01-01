@@ -16,6 +16,7 @@ import slopmop.cli.refit as _refit
 from slopmop.cli._refit_formatting import (
     drain_formatting_before_commit as _drain_before_commit,
 )
+from slopmop.utils.proc import RUN_TIMED_OUT, validation_timed_out_line
 
 _HEAD_DRIFT_NEXT_ACTION = (
     "Review the repo state, then rerun `sm refit --iterate` once HEAD is stable."
@@ -27,6 +28,16 @@ _HEAD_DRIFT_AGENT_COMMITTED_HINT = (
 )
 
 _MAX_SURFACED_FINDINGS = 5
+
+
+def _artifact_says_disabled(artifact_path: Path, gate: str) -> bool:
+    """True when scour declined to run *gate* because config disables it."""
+    try:
+        data = json.loads(artifact_path.read_text(encoding="utf-8"))["data"]
+        return gate in data.get("disabled_gates", [])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
 
 # Statuses that indicate the agent has already made code changes to fix the
 # current gate and is now retrying.  The dirty-entry guard is bypassed for
@@ -423,6 +434,10 @@ def process_current_plan_item(
 
     artifact_path = _refit._continue_scour_path(project_root)
     exit_code = _refit._run_scour(project_root, artifact_path, gate=gate)
+    if exit_code == 1 and _artifact_says_disabled(artifact_path, gate):
+        # Switched off since the plan was made. Scour refuses to call that a
+        # pass, but for the plan it settles the item: there is nothing to fix.
+        exit_code = 0
     live_head_after_run = _refit._current_head(project_root)
     try:
         status_after = _refit._worktree_status(project_root)
@@ -459,15 +474,27 @@ def process_current_plan_item(
             increment_attempt=True,
         )
     if exit_code not in {0, 1}:
+        timed_out = exit_code == RUN_TIMED_OUT
         return _block_continue_plan(
             args,
             project_root,
             plan,
             event="blocked_on_execution_error",
             status="blocked_on_execution_error",
-            next_action="Inspect the artifact and execution environment, then rerun `sm refit --iterate`.",
+            next_action=(
+                f"Run `sm scour -g {gate}` to see why it does not finish "
+                "before rerunning `sm refit --iterate`."
+                if timed_out
+                else "Inspect the artifact and execution environment, then rerun `sm refit --iterate`."
+            ),
             human_lines=[
-                f"Refit blocked on {gate}: targeted scour errored instead of producing a normal gate result."
+                f"Refit blocked on {gate}: "
+                + (
+                    validation_timed_out_line("the targeted scour")
+                    if timed_out
+                    else "targeted scour errored instead of producing a normal gate result."
+                ),
+                *([f"To see why: sm scour -g {gate}"] if timed_out else []),
             ],
             details={"gate": gate, "artifact": str(artifact_path)},
             current_item=current_item,

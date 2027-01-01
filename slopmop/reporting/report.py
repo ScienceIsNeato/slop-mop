@@ -286,6 +286,8 @@ class RunReport:
     # Hull grade — the deterministic rating for full-suite runs.  None
     # for partial (-g) runs, which can't rate the whole hull.
     hull_grade: Optional[HullGrade] = None
+    # Gates the user named with -g. Empty for a level run.
+    requested_gates: List[str] = field(default_factory=lambda: cast(List[str], []))
 
     @classmethod
     def from_summary(
@@ -298,6 +300,7 @@ class RunReport:
         sort_actionable_by_remediation_order: bool = False,
         verbose: bool = False,
         sail_mode: Optional["SailMode"] = None,
+        requested_gates: Optional[List[str]] = None,
     ) -> "RunReport":
         """Build a RunReport from a raw ExecutionSummary.
 
@@ -398,7 +401,36 @@ class RunReport:
             first_to_fix=first_blocking.name if first_blocking is not None else None,
             next_step=next_step,
             hull_grade=hull_grade,
+            requested_gates=list(requested_gates or []),
         )
+
+    @property
+    def disabled_requests(self) -> List[CheckResult]:
+        """Gates asked for by name that config has switched off."""
+        return [
+            r
+            for r in self.skipped
+            if r.skip_reason == SkipReason.DISABLED and r.name in self.requested_gates
+        ]
+
+    @property
+    def nothing_ran(self) -> bool:
+        """No gate reached a verdict, so there is nothing to call clean."""
+        return not (self.passed or self.warned or self.failed or self.errored)
+
+    @property
+    def succeeded(self) -> bool:
+        """The verdict behind the exit code.
+
+        ``all_passed`` means nothing failed, which is also true when nothing
+        was looked at. Naming a gate is asking for its verdict; if every gate
+        named is switched off there is none to give, and exit 0 was read as a
+        pass (#397).
+        """
+        refused = len(self.disabled_requests)
+        if refused and refused == len(set(self.requested_gates)):
+            return False
+        return self.summary.all_passed
 
     def per_gate_verify_command(self, gate_name: str) -> str:
         """Return the canonical rerun command for one gate."""

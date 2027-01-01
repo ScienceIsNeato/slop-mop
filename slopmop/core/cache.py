@@ -26,10 +26,11 @@ import logging
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, List, Optional, cast
 
-from slopmop.checks.base import SOURCE_EXTENSIONS, iter_project_files
+from slopmop.checks.base import NAMING_KEYS, SOURCE_EXTENSIONS, iter_project_files
 from slopmop.core.result import CheckResult, CheckStatus
+from slopmop.utils import as_str_list
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,23 @@ def _cache_path(project_root: str) -> Path:
     return Path(project_root) / CACHE_DIR / CACHE_FILE
 
 
+def named_dirs_in(config: Any) -> List[str]:
+    """Every directory any part of *config* names as one to scan.
+
+    A gate told to read ``dist`` has to have ``dist`` in its fingerprint too,
+    or an edit there replays the last cached pass (#393).
+    """
+    if not isinstance(config, dict):
+        return []
+    found: List[str] = []
+    for key, value in cast(Dict[str, Any], config).items():
+        if key in NAMING_KEYS:
+            found.extend(as_str_list(value))
+        else:
+            found.extend(named_dirs_in(value))
+    return found
+
+
 def hash_file_scope(
     project_root: str,
     dirs: list[str],
@@ -106,7 +124,6 @@ def hash_file_scope(
     """
     hasher = hashlib.sha256()
     root = Path(project_root)
-    excluded = _EXCLUDED_DIRS | (exclude_dirs or set())
 
     # 1. Hash the check config so config changes invalidate
     hasher.update(b"config:")
@@ -124,8 +141,10 @@ def hash_file_scope(
         for file_path in iter_project_files(
             project_root,
             extensions=extensions,
-            exclude_dirs=excluded,
+            exclude_dirs=exclude_dirs,
             include_dirs=dirs,
+            default_excludes=_EXCLUDED_DIRS,
+            named_dirs=named_dirs_in(config),
         )
     ]
 
@@ -155,11 +174,15 @@ def compute_fingerprint(project_root: str) -> str:
 
     # 1. Hash .sb_config.json content (if it exists)
     config_path = root / ".sb_config.json"
+    named_dirs: List[str] = []
     if config_path.exists():
         try:
             config_bytes = config_path.read_bytes()
             hasher.update(b"config:")
             hasher.update(config_bytes)
+            named_dirs = named_dirs_in(json.loads(config_bytes))
+        except ValueError:
+            pass  # Not JSON; its bytes are hashed, and it names nothing.
         except OSError:
             hasher.update(b"config:unreadable")
     else:
@@ -176,7 +199,10 @@ def compute_fingerprint(project_root: str) -> str:
     paths: list[tuple[str, Path]] = [
         (str(file_path.relative_to(root)), file_path)
         for file_path in iter_project_files(
-            str(root), extensions=_SOURCE_EXTENSIONS, exclude_dirs=_EXCLUDED_DIRS
+            str(root),
+            extensions=_SOURCE_EXTENSIONS,
+            default_excludes=_EXCLUDED_DIRS,
+            named_dirs=named_dirs,
         )
     ]
 

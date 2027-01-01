@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional, cast
 
+from slopmop.checks.timeouts import VALIDATION_RUN_TIMEOUT
 from slopmop.cli.buff_common import fire_buff_hook as _fire_buff_hook
 from slopmop.cli.buff_common import get_branch_pr_number as _get_branch_pr_number
 from slopmop.cli.buff_common import get_current_branch as _get_current_branch
@@ -38,7 +39,12 @@ from slopmop.cli.scan_triage import (
 )
 from slopmop.core.result import CheckResult, CheckStatus
 from slopmop.reporting.envelope import Status, build_envelope
-from slopmop.utils.proc import bounded_run
+from slopmop.utils.proc import (
+    RUN_TIMED_OUT,
+    bounded_run,
+    bounded_validation_run,
+    validation_timed_out_line,
+)
 
 _RESOLUTION_SCENARIOS = {
     "fixed_in_code",
@@ -414,7 +420,7 @@ def _run_scour_quietly(project_root: str) -> int:
 
     output_path = Path(project_root) / ".slopmop" / "last_buff_iterate_scour.json"
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    result = bounded_run(
+    return bounded_validation_run(
         [
             sys.executable,
             "-m",
@@ -431,19 +437,24 @@ def _run_scour_quietly(project_root: str) -> int:
         cwd=project_root,
         check=False,
     )
-    return result.returncode
 
 
 def _push_current_branch(project_root: str) -> int:
     """Push the current branch to its configured upstream."""
 
-    result = bounded_run(
-        ["git", "push"],
-        capture_output=True,
-        text=True,
-        cwd=project_root,
-        check=False,
-    )
+    # A pre-push hook may run the whole suite, so this gets a run's budget.
+    try:
+        result = bounded_run(
+            ["git", "push"],
+            timeout=VALIDATION_RUN_TIMEOUT,
+            capture_output=True,
+            text=True,
+            cwd=project_root,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"ERROR: {validation_timed_out_line('git push')}")
+        return RUN_TIMED_OUT
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         print(f"ERROR: git push failed: {detail or 'unknown git error'}")
@@ -697,6 +708,10 @@ def _cmd_buff_iterate(pr_number: int | None) -> int:
         )
         print("Falling through to scour before finalization.")
         scour_exit = _run_scour_quietly(project_root)
+        if scour_exit == RUN_TIMED_OUT:
+            print(validation_timed_out_line("Scour"))
+            print("Run 'sm scour' to see which gate does not finish.")
+            return 1
         if scour_exit != 0:
             print(
                 "Scour found issues. Next loop: return to swab until local fixes are green, then re-run scour."
@@ -784,12 +799,16 @@ def _cmd_buff_finalize(pr_number: int | None, push_changes: bool) -> int:
             resolved_pr_number,
             ready_to_push=False,
             push_requested=push_changes,
-            next_step="sm swab",
+            next_step="sm scour" if scour_exit == RUN_TIMED_OUT else "sm swab",
         )
-        print("Buff finalize blocked: scour found issues.")
-        print(
-            "Next loop: return to swab until fixes are green, then scour, then inspect again."
-        )
+        if scour_exit == RUN_TIMED_OUT:
+            print(f"Buff finalize blocked: {validation_timed_out_line('scour')}")
+            print("Run 'sm scour' to see which gate does not finish.")
+        else:
+            print("Buff finalize blocked: scour found issues.")
+            print(
+                "Next loop: return to swab until fixes are green, then scour, then inspect again."
+            )
         _print_finalize_plan(plan_path)
         return 1
 

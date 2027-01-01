@@ -37,3 +37,9 @@ HEAVY_TASK_TIMEOUT = 300
 # The pathological-but-legitimate ceiling: full coverage runs on large
 # projects (e.g. flutter test --coverage). Anything beyond this is a hang.
 EXHAUSTIVE_TASK_TIMEOUT = 900
+
+# A nested slop-mop run (`sm scour` from refit, buff or audit), or a git command
+# whose hook starts one. Every gate inside is already bounded on its own and
+# they may run one after another, so this only has to catch a run that is truly
+# stuck. Set near one gate's budget it kills healthy runs instead (#392).
+VALIDATION_RUN_TIMEOUT = 3600

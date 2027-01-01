@@ -26,6 +26,7 @@ from slopmop.checks.base import (
     count_source_scope,
     iter_project_files,
 )
+from slopmop.checks.constants import JS_SOURCE_EXTENSIONS
 from slopmop.core.result import (
     CheckResult,
     CheckStatus,
@@ -33,7 +34,6 @@ from slopmop.core.result import (
     FindingLevel,
     ScopeInfo,
 )
-from slopmop.utils import is_path_excluded
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +52,7 @@ _COMMENT_PREFIXES: dict[str, str] = {
     ".rb": "#",
     ".sh": "#",
     ".bash": "#",
-    ".js": "//",
-    ".ts": "//",
-    ".jsx": "//",
-    ".tsx": "//",
+    **dict.fromkeys(JS_SOURCE_EXTENSIONS, "//"),
     ".java": "//",
     ".go": "//",
     ".rs": "//",
@@ -235,10 +232,7 @@ def _find_biggest_python_definition(
 # File extensions to check (source files only)
 SOURCE_EXTENSIONS = {
     ".py",
-    ".js",
-    ".ts",
-    ".jsx",
-    ".tsx",
+    *JS_SOURCE_EXTENSIONS,
     ".java",
     ".go",
     ".rs",
@@ -255,6 +249,10 @@ SOURCE_EXTENSIONS = {
     ".sh",
     ".bash",
 }
+
+# Words that open a block the way a function does, `word (...) {`, and are not
+# one. A top-level loop was reported as an oversized function called for() (#395).
+_BLOCK_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch", "with"})
 
 # Directories to always exclude. Dot-directories are pruned automatically
 # via should_prune_dir(); this list covers non-dot dirs that need explicit naming.
@@ -294,7 +292,10 @@ class LocLockCheck(BaseCheck):
           handle?") not line reduction.
       include_dirs: ["."] — scan everything by default.
       exclude_dirs: [] — additional dirs to skip (node_modules,
-          venv, etc. are always excluded).
+          venv, dist, build, etc. are skipped by default).
+      include_paths: [] — name one of those default-skipped dirs here
+          (or in include_dirs) to scan it, e.g. ["dist"] when dist/
+          holds hand-written source.
       extensions: [] — empty means all known source extensions.
           Set to [".py"] to limit to Python only.
 
@@ -390,13 +391,8 @@ class LocLockCheck(BaseCheck):
         return False
 
     def _get_excluded_dirs(self) -> Set[str]:
-        """Get directories to exclude from scanning."""
-        config_excludes = set(self.config.get("exclude_dirs", []))
-        return EXCLUDED_DIRS | config_excludes
-
-    def _should_skip_path(self, path: Path, excluded_dirs: Set[str]) -> bool:
-        """Check if path should be skipped."""
-        return is_path_excluded(path, excluded_dirs)
+        """Directories the project asked to leave out, on top of the defaults."""
+        return set(self.config.get("exclude_dirs", []))
 
     def _get_extensions(self) -> Set[str]:
         """Get file extensions to check."""
@@ -415,6 +411,7 @@ class LocLockCheck(BaseCheck):
             include_dirs=include_dirs,
             extensions=extensions,
             exclude_dirs=config_excludes,
+            named_dirs=self.named_dirs(),
         )
 
     def _scan_violations(
@@ -428,7 +425,6 @@ class LocLockCheck(BaseCheck):
     ]:
         """Walk source files and collect file/function violations."""
         include_dirs = self.config.get("include_dirs", ["."])
-        excluded_dirs = self._get_excluded_dirs()
         extensions = self._get_extensions()
 
         file_violations: List[Tuple[str, int, Optional[Tuple[str, int, int]]]] = []
@@ -439,14 +435,12 @@ class LocLockCheck(BaseCheck):
         for file_path in iter_project_files(
             project_root,
             extensions=extensions,
-            exclude_dirs=excluded_dirs,
+            exclude_dirs=self._get_excluded_dirs(),
             include_dirs=include_dirs,
+            default_excludes=EXCLUDED_DIRS,
+            named_dirs=self.named_dirs(),
         ):
-            rel_path_obj = file_path.relative_to(root)
-            if self._should_skip_path(rel_path_obj, excluded_dirs):
-                continue
-
-            rel_path = str(rel_path_obj)
+            rel_path = str(file_path.relative_to(root))
 
             try:
                 content = file_path.read_text(encoding="utf-8", errors="ignore")
@@ -703,7 +697,7 @@ class LocLockCheck(BaseCheck):
         # Use language-appropriate patterns
         if extension == ".py":
             return self._find_python_functions(lines)
-        elif extension in {".js", ".ts", ".jsx", ".tsx"}:
+        elif extension in JS_SOURCE_EXTENSIONS:
             return self._find_js_functions(lines)
         elif extension in {".java", ".cs", ".kt", ".scala"}:
             return self._find_brace_functions(
@@ -776,7 +770,9 @@ class LocLockCheck(BaseCheck):
             func_name = None
             for pattern in patterns:
                 match = pattern.match(lines[i])
-                if match:
+                # Skipping a keyword moves on one line, not past its block, so
+                # functions defined inside the block are still measured.
+                if match and match.group(1) not in _BLOCK_KEYWORDS:
                     func_name = match.group(1)
                     break
 
@@ -801,8 +797,9 @@ class LocLockCheck(BaseCheck):
         i = 0
         while i < len(lines):
             match = pattern.match(lines[i])
-            if match:
-                func_name = match.group(1) if match.lastindex else "unknown"
+            # Last group: patterns with a modifier group put the name after it.
+            func_name = match.group(match.lastindex or 0) if match else ""
+            if match and func_name not in _BLOCK_KEYWORDS:
                 start_line = i + 1
                 end_line = self._find_brace_end(lines, i)
                 func_lines = end_line - i

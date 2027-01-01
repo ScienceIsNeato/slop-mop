@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import List, Optional, cast
 
 from slopmop.checks.base import count_source_scope
+from slopmop.checks.constants import JS_SOURCE_EXTENSIONS
 from slopmop.checks.timeouts import PROBE_TIMEOUT
 from slopmop.core.result import (
     CheckResult,
@@ -364,17 +365,11 @@ def suggest_js_install_command(project_root: str | Path) -> str:
 
 
 _JS_TEST_DIR_NAMES = {"test", "tests", "spec", "__tests__", "e2e", "integration"}
-_JS_TEST_FILE_PATTERNS = (
-    "*.test.js",
-    "*.spec.js",
-    "*.test.jsx",
-    "*.spec.jsx",
-    "*.test.ts",
-    "*.spec.ts",
-    "*.test.tsx",
-    "*.spec.tsx",
+_JS_TEST_FILE_PATTERNS = tuple(
+    f"*.{kind}{ext}"
+    for kind in ("test", "spec")
+    for ext in sorted(JS_SOURCE_EXTENSIONS)
 )
-_JS_TEST_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
 _JS_SCAN_EXCLUDE_DIRS = {
     ".git",
     "node_modules",
@@ -644,7 +639,7 @@ class JavaScriptCheckMixin:
     def has_js_files(self, project_root: str) -> bool:
         """Check if project has JavaScript files."""
         root = Path(project_root)
-        return any(root.rglob("*.js")) or any(root.rglob("*.ts"))
+        return any(any(root.rglob(f"*{ext}")) for ext in JS_SOURCE_EXTENSIONS)
 
     def is_javascript_project(self, project_root: str) -> bool:
         """Check if this is a JavaScript project.
@@ -703,7 +698,7 @@ class JavaScriptCheckMixin:
 
             for filename in filenames:
                 suffix = Path(filename).suffix.lower()
-                if suffix not in _JS_TEST_EXTS:
+                if suffix not in JS_SOURCE_EXTENSIONS:
                     continue
                 if is_test_dir or any(
                     fnmatch(filename, p) for p in _JS_TEST_FILE_PATTERNS
@@ -770,5 +765,5 @@ class JavaScriptCheckMixin:
         return count_source_scope(
             project_root,
             include_dirs=include_list,
-            extensions={".js", ".ts", ".jsx", ".tsx"},
+            extensions=set(JS_SOURCE_EXTENSIONS),
         )

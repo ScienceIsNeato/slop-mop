@@ -44,11 +44,16 @@ class JsonAdapter:
     @staticmethod
     def render(report: RunReport) -> Dict[str, object]:
         """Build the full v3 envelope dict.  Caller owns ``json.dumps``."""
-        all_passed = report.summary.all_passed
+        if report.succeeded:
+            status = Status.OK
+        elif report.summary.all_passed:
+            status = Status.ERROR  # Nothing failed; the request couldn't be met.
+        else:
+            status = Status.FAIL
         return build_envelope(
             command=report.level or "validation",
-            status=Status.OK if all_passed else Status.FAIL,
-            exit_code=0 if all_passed else 1,
+            status=status,
+            exit_code=0 if report.succeeded else 1,
             data=JsonAdapter._data_payload(report),
             next_steps=JsonAdapter._next_steps(report),
             diagnostics=JsonAdapter._diagnostics(report),
@@ -70,6 +75,9 @@ class JsonAdapter:
 
         if report.level:
             output["level"] = report.level
+
+        if report.disabled_requests:
+            output["disabled_gates"] = [r.name for r in report.disabled_requests]
 
         # Attach log paths post-hoc — CheckResult.to_dict() doesn't know
         # about log files (a CLI concern), so inject them here where the
@@ -153,6 +161,16 @@ class JsonAdapter:
                 )
             )
 
+        for result in report.disabled_requests:
+            diagnostics.append(
+                Diagnostic(
+                    code="gate_disabled",
+                    level="warn",
+                    message=f"{result.name} did not run: {result.output}",
+                    suggested_command=f"sm config --enable {result.name}",
+                )
+            )
+
         cache = report.cache_metadata()
         if cache:
             diagnostics.append(
@@ -204,6 +222,8 @@ class PorcelainAdapter:
         lines = [PorcelainAdapter._summary_line(report)]
         if report.hull_grade is not None:
             lines.append(f"grade: {report.hull_grade.label}")
+        for result in report.disabled_requests:
+            lines.append(f"{result.name}: did not run. {result.output}")
         for result in report.actionable:
             lines.append(result.name)
             detail = PorcelainAdapter._detail_line(result)
@@ -290,11 +310,40 @@ class ConsoleAdapter:
 
         print("═" * 60)
 
+        if r.nothing_ran or (s.all_passed and not r.succeeded):
+            self._render_no_verdict()
+            return
         if s.all_passed:
             self._render_success()
             return
 
         self._render_failure()
+
+    def _render_no_verdict(self) -> None:
+        """No verdict on what was asked is not a clean one, so skip that banner."""
+        r = self.report
+        if r.nothing_ran:
+            print("⏭️  NOTHING RAN · no gate was checked, so this is not a pass")
+        else:
+            # A dependency ran, but the gate that needed it is switched off.
+            print("⏭️  NOT CHECKED · the gate asked for is off, so this is not a pass")
+        self._render_hull_grade()
+        self._render_disabled_requests()
+        if r.requested_gates:
+            for result in r.not_applicable:
+                print(f"   {result.name}: not applicable. {result.output}")
+        elif r.skipped or r.not_applicable:
+            print(
+                f"   {len(r.skipped)} skipped, "
+                f"{len(r.not_applicable)} not applicable to this repo"
+            )
+        self._render_time_budget_warning()
+        print("═" * 60)
+
+    def _render_disabled_requests(self) -> None:
+        for result in self.report.disabled_requests:
+            print(f"   {result.name} did not run. {result.output}")
+            print(f"   ▸ to turn it on: sm config --enable {result.name}")
 
     def _render_success(self) -> None:
         r = self.report
@@ -320,6 +369,7 @@ class ConsoleAdapter:
         else:
             print(header)
 
+        self._render_disabled_requests()
         self._render_hull_grade()
 
         cache_line = r.cache_summary()
@@ -363,6 +413,7 @@ class ConsoleAdapter:
         else:
             print(header)
 
+        self._render_disabled_requests()
         self._render_hull_grade()
 
         cache_line = r.cache_summary()

@@ -1,7 +1,7 @@
 {
   "agent": {
-    "status": "Security scan is green again after six weeks red — PR #385 up, waiting on review",
-    "direction": "Get it merged and cut 2.19.0, with a heads-up that the scanner now installs separately",
-    "last_update": "2026-11-26T07:15:00Z"
+    "status": "Working through eleven bug reports from using the tool on a mixed Python and JavaScript repo — fixes are in, getting the PR up",
+    "direction": "Get it merged and cut 2.20.0, so a check that never looked at the code stops saying the code is clean",
+    "last_update": "2027-01-01T11:55:00Z"
   }
 }

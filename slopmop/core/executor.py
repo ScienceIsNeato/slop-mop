@@ -31,6 +31,7 @@ from slopmop.core.result import (
 logger = logging.getLogger(__name__)
 
 _SKIP_FAIL_FAST = "Skipped due to fail-fast"
+DISABLED_IN_CONFIG = "Disabled in .sb_config.json"
 
 
 def _collapse_duplicate_findings(result: CheckResult, project_root: str) -> CheckResult:
@@ -290,11 +291,11 @@ class CheckExecutor:
             checks = [c for c in checks if c.full_name not in superseded]
 
         # Filter out disabled checks (by config), including dependents
-        disabled_gates: Set[str] = set()
+        disabled_gates: Dict[str, str] = {}  # gate -> why
         for check in checks:
             is_enabled, reason = _is_gate_enabled_in_config(check, config)
             if not is_enabled:
-                disabled_gates.add(check.full_name)
+                disabled_gates[check.full_name] = DISABLED_IN_CONFIG
                 if self._on_check_disabled:
                     self._on_check_disabled(check.full_name)
                 else:
@@ -311,7 +312,9 @@ class CheckExecutor:
                 if check.full_name not in disabled_gates:
                     for dep in check.depends_on:
                         if dep in disabled_gates:
-                            disabled_gates.add(check.full_name)
+                            disabled_gates[check.full_name] = (
+                                f"Needs {dep}, which is disabled in config"
+                            )
                             if self._on_check_disabled:
                                 self._on_check_disabled(check.full_name)
                             else:
@@ -329,7 +332,7 @@ class CheckExecutor:
                     name=check.full_name,
                     status=CheckStatus.SKIPPED,
                     duration=0,
-                    output="Disabled in config",
+                    output=disabled_gates[check.full_name],
                     skip_reason=SkipReason.DISABLED,
                 )
 
