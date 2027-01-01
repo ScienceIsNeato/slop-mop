@@ -20,7 +20,12 @@ _DONE = {"completed", "completed_no_changes"}
 
 def cmd_refit_finish(args: argparse.Namespace, project_root: Path) -> int:
     """Move the repo to maintenance mode, or say what stands in the way."""
+    from slopmop.cli.hooks import restore_slopmop_hook
+
+    json_mode = bool(getattr(args, "json_output", False))
     if not _refit._ensure_remediation_phase(project_root):
+        # A passing `sm scour` also ends remediation, and leaves the hook parked.
+        restore_slopmop_hook(project_root, json_mode=json_mode)
         _refit._emit_standalone_protocol(
             args,
             project_root,
@@ -44,11 +49,10 @@ def cmd_refit_finish(args: argparse.Namespace, project_root: Path) -> int:
     if not _full_scour_passes(args, project_root, plan):
         return 1
 
-    from slopmop.cli.hooks import restore_slopmop_hook
     from slopmop.workflow.state_store import record_baseline
 
     record_baseline(project_root)
-    restore_slopmop_hook(project_root, json_mode=getattr(args, "json_output", False))
+    restore_slopmop_hook(project_root, json_mode=json_mode)
     _refit._emit_standalone_protocol(
         args,
         project_root,

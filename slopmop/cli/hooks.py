@@ -16,6 +16,10 @@ SB_HOOK_END_MARKER = "# END SLOP-MOP HOOK"
 #: Suffix appended to the hook filename while a refit is in progress.
 HOOK_PARK_SUFFIX = ".refit-parked"
 
+#: In a repo's hooks folder during a refit: the machine-wide hook stands down.
+#: Not the parked hook itself, which can outlive the refit.
+REFIT_MARKER = "slopmop-refit-active"
+
 
 def _global_hooks_dir() -> Path:
     """Machine-wide hooks dir wired in via ``git config --global core.hooksPath``."""
@@ -48,7 +52,7 @@ def _global_preamble(hook_name: str, *, capture_stdin: bool) -> str:
     # This one serves every repo and stays put; it stands down in that repo.
     stand_down = (
         f"""# `sm refit` is under way here, and restores the gates when it finishes.
-if [ -e "$_sm_common/hooks/pre-commit{HOOK_PARK_SUFFIX}" ]; then
+if [ -e "$_sm_common/hooks/{REFIT_MARKER}" ]; then
     exit 0
 fi
 """
@@ -754,12 +758,6 @@ def cmd_commit_hooks(args: argparse.Namespace) -> int:
 # sm refit --start / --finish can manage it without any --no-verify bypass.
 # ---------------------------------------------------------------------------
 
-_PARK_PLACEHOLDER = (
-    "`sm refit` is under way. There was no repo hook to park, so this file only\n"
-    "tells slop-mop's machine-wide hook to stand down. `sm refit --finish` "
-    "removes it.\n"
-)
-
 
 def _machine_wide_hook() -> Optional[Path]:
     """slop-mop's global pre-commit hook, when git is set to use it."""
@@ -772,17 +770,20 @@ def _machine_wide_hook() -> Optional[Path]:
     return hook if active == str(hook.parent) and hook.exists() else None
 
 
-def _park_for_machine_wide_hook(parked: Path, json_mode: bool) -> None:
+def _stand_down_machine_wide_hook(hooks_dir: Path, json_mode: bool) -> None:
     """Tell the machine-wide hook, if there is one, to stand down here (#299)."""
     machine_wide = _machine_wide_hook()
     if machine_wide is None:
         return
-    if not parked.exists():
-        parked.parent.mkdir(parents=True, exist_ok=True)
-        parked.write_text(_PARK_PLACEHOLDER, encoding="utf-8")
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    (hooks_dir / REFIT_MARKER).write_text(
+        "`sm refit` is under way, so slop-mop's machine-wide commit hook stands\n"
+        "down in this repo. `sm refit --finish` removes this file.\n",
+        encoding="utf-8",
+    )
     if json_mode:
         return
-    if HOOK_PARK_SUFFIX in machine_wide.read_text(encoding="utf-8", errors="replace"):
+    if REFIT_MARKER in machine_wide.read_text(encoding="utf-8", errors="replace"):
         print("ℹ️  Machine-wide commit hook is standing down in this repo for refit.")
     else:
         print(
@@ -823,7 +824,7 @@ def park_slopmop_hook(project_root: Path, json_mode: bool = False) -> None:
         return
     _park_repo_hook(project_root, parked, json_mode)
     try:
-        _park_for_machine_wide_hook(parked, json_mode)
+        _stand_down_machine_wide_hook(parked.parent, json_mode)
     except (OSError, subprocess.SubprocessError) as exc:
         if not json_mode:
             print(f"⚠️  Could not stand down the machine-wide hook: {exc}")
@@ -857,18 +858,21 @@ def _park_repo_hook(project_root: Path, parked: Path, json_mode: bool) -> None:
 def restore_slopmop_hook(project_root: Path, json_mode: bool = False) -> None:
     """Restore a previously-parked slop-mop pre-commit hook after ``--finish``."""
     parked = _parked_hook_path(project_root)
-    if parked is None or not parked.exists():
+    if parked is None:
+        return
+    try:
+        # Before anything that can return early: left behind, this would switch
+        # the machine-wide hook off for good.
+        (parked.parent / REFIT_MARKER).unlink(missing_ok=True)
+    except OSError as exc:
+        if not json_mode:
+            print(f"⚠️  Could not turn the machine-wide hook back on: {exc}")
+    if not parked.exists():
         return
 
     hook = _pre_commit_hook_path(project_root)
     if hook is None:
         return
-    try:
-        if parked.read_text(encoding="utf-8", errors="replace") == _PARK_PLACEHOLDER:
-            parked.unlink()
-            return
-    except OSError:
-        pass  # Handled as a hook that could not be restored.
     if hook.exists():
         # Something else installed a hook while refit was running.  Don't
         # clobber it; leave the parked backup and warn the user.

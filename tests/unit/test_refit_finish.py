@@ -16,6 +16,7 @@ import slopmop.cli.refit as refit_mod
 from slopmop.cli._refit_formatting import FormattingCommit
 from slopmop.cli.hooks import (
     HOOK_PARK_SUFFIX,
+    REFIT_MARKER,
     _generate_hook_script,
     park_slopmop_hook,
     restore_slopmop_hook,
@@ -181,6 +182,17 @@ class TestFinish:
         assert COVERAGE_GATE in json.dumps(payload)
 
 
+def test_finish_restores_the_hook_if_a_scour_already_ended_the_refit(
+    finished_plan: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restore = Mock()
+    monkeypatch.setattr("slopmop.cli.hooks.restore_slopmop_hook", restore)
+    _scour_returns(monkeypatch, 0)
+    assert _finish(finished_plan) == 0
+    assert _finish(finished_plan) == 0
+    assert restore.call_count == 2
+
+
 def test_start_reports_the_formatting_commit_in_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -273,12 +285,26 @@ class TestMachineWideHook:
         assert commit("here")
         assert repo_hook.exists() is with_repo_hook
         assert not repo_hook.with_suffix(HOOK_PARK_SUFFIX).exists()
+        assert not (repo_hook.parent / REFIT_MARKER).exists()
+
+    def test_it_comes_back_when_another_hook_took_the_repo_hooks_place(
+        self, commit: Any, tmp_path: Path
+    ) -> None:
+        commit("here")
+        repo_hook = tmp_path / "here" / ".git" / "hooks" / "pre-commit"
+        repo_hook.parent.mkdir(exist_ok=True)
+        repo_hook.write_text(_generate_hook_script("swab"))
+        park_slopmop_hook(tmp_path / "here")
+        repo_hook.write_text("#!/bin/sh\nexit 0\n")
+        restore_slopmop_hook(tmp_path / "here")
+        assert repo_hook.with_suffix(HOOK_PARK_SUFFIX).exists()
+        assert commit("here")
 
     def test_an_outdated_hook_is_pointed_out(
         self, commit: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         commit("here")
         hook = tmp_path / "home" / ".slopmop" / "git-hooks" / "pre-commit"
-        hook.write_text(hook.read_text().replace(HOOK_PARK_SUFFIX, ".old"))
+        hook.write_text(hook.read_text().replace(REFIT_MARKER, "old"))
         park_slopmop_hook(tmp_path / "here")
         assert "sm commit-hooks install --global" in capsys.readouterr().out
