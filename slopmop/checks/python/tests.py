@@ -33,9 +33,13 @@ from slopmop.checks.constants import (
     skip_reason_no_test_files,
 )
 from slopmop.checks.mixins import PythonCheckMixin
-from slopmop.checks.timeouts import HEAVY_TASK_TIMEOUT
+from slopmop.checks.suite_timeout import (
+    SUITE_TIMED_OUT_FIX,
+    suite_timed_out_message,
+    suite_timeout,
+    suite_timeout_field,
+)
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
-from slopmop.subprocess.runner import SubprocessRunner
 
 # pytest's short-summary line format is stable across 6.x/7.x/8.x:
 #   FAILED tests/test_foo.py::TestBar::test_baz - AssertionError: expected 5, got 3
@@ -247,18 +251,7 @@ class PythonTestsCheck(BaseCheck, PythonCheckMixin):
                 description="Directories containing test files",
                 permissiveness="more_is_stricter",
             ),
-            ConfigField(
-                name="timeout",
-                field_type="integer",
-                default=HEAVY_TASK_TIMEOUT,
-                description=(
-                    "Seconds the test suite may run before it is stopped "
-                    "and the gate fails. Clamped to the subprocess "
-                    f"runner's ceiling ({SubprocessRunner.MAX_TIMEOUT}s); "
-                    "a value that is not a positive integer falls back to "
-                    f"{HEAVY_TASK_TIMEOUT}s."
-                ),
-            ),
+            suite_timeout_field(),
             ConfigField(
                 name="include_dirs",
                 field_type="string[]",
@@ -280,29 +273,8 @@ class PythonTestsCheck(BaseCheck, PythonCheckMixin):
         generated config — while ``run()`` passed a hardcoded 300s. A repo
         whose suite outgrew 300s on a slow CI runner could raise the setting
         and still be killed at 300s.
-
-        Clamped here to the runner's ceiling, which would clamp it anyway,
-        so the number passed down and the number quoted when the suite is
-        stopped are the number actually enforced.
         """
-        configured = self.config.get("timeout", HEAVY_TASK_TIMEOUT)
-        # Whole seconds only. int() would take True as a 1s budget, round
-        # 450.9 down without a word, and raise OverflowError on inf, which
-        # the executor reports as a gate ERROR instead of the default.
-        if isinstance(configured, bool):
-            return HEAVY_TASK_TIMEOUT
-        if isinstance(configured, int):
-            timeout = configured
-        elif isinstance(configured, str):
-            try:
-                timeout = int(configured)
-            except ValueError:
-                return HEAVY_TASK_TIMEOUT
-        else:
-            return HEAVY_TASK_TIMEOUT
-        if timeout <= 0:
-            return HEAVY_TASK_TIMEOUT
-        return min(timeout, SubprocessRunner.MAX_TIMEOUT)
+        return suite_timeout(self.config)
 
     def _coverage_args(self, project_root: str) -> List[str]:
         """The ``--cov`` arguments, scoped the way the project asked.
@@ -425,25 +397,13 @@ class PythonTestsCheck(BaseCheck, PythonCheckMixin):
     ) -> CheckResult:
         """Translate a pytest ``CommandResult`` into a ``CheckResult``."""
         if result.timed_out:
-            # Quote the budget actually in force: "5 minutes" under a
-            # configured 600s sends people hunting for a hang that isn't there.
-            budget = self._test_timeout()
-            message = (
-                f"Tests timed out after {budget}s and were stopped — the "
-                "suite did not finish, so nothing here was verified"
-            )
+            message = suite_timed_out_message(self._test_timeout())
             return self._create_result(
                 status=CheckStatus.FAILED,
                 duration=duration,
                 output=result.output,
                 error=message,
-                fix_suggestion=(
-                    "Check for infinite loops, missing mocks on network "
-                    "calls, or slow fixtures. If the suite is simply that "
-                    "long on this machine (a slow CI runner), raise this "
-                    "gate's `timeout` — the runner allows up to "
-                    f"{SubprocessRunner.MAX_TIMEOUT}s."
-                ),
+                fix_suggestion=SUITE_TIMED_OUT_FIX,
                 findings=[Finding(message=message, level=FindingLevel.ERROR)],
             )
 

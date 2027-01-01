@@ -32,6 +32,7 @@ from slopmop.checks.base import (
     ToolContext,
     iter_project_files,
 )
+from slopmop.checks.constants import JS_SOURCE_EXTENSIONS
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 
 # (extensions, compiled-regex, human-label)
@@ -42,7 +43,7 @@ _PATTERNS: List[Tuple[Tuple[str, ...], re.Pattern[str], str]] = [
         "Python breakpoint / pdb.set_trace",
     ),
     (
-        (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"),
+        tuple(sorted(JS_SOURCE_EXTENSIONS)),
         re.compile(r"^\s*debugger\s*;?\s*$"),
         "JS `debugger` statement",
     ),
@@ -142,7 +143,10 @@ class DebuggerArtifactsCheck(BaseCheck):
     def is_applicable(self, project_root: str) -> bool:
         return bool(
             iter_project_files(
-                project_root, extensions=_ALL_EXTS, exclude_dirs=_DEFAULT_EXCLUDE
+                project_root,
+                extensions=_ALL_EXTS,
+                default_excludes=_DEFAULT_EXCLUDE,
+                named_dirs=self.named_dirs(),
             )
         )
 
@@ -153,8 +157,6 @@ class DebuggerArtifactsCheck(BaseCheck):
         start = time.perf_counter()
         root = Path(project_root)
 
-        user_exclude = set(self.config.get("exclude_dirs") or [])
-        excluded = _DEFAULT_EXCLUDE | user_exclude
         max_files = int(self.config.get("max_files") or 50000)
 
         hits: List[str] = []
@@ -162,7 +164,11 @@ class DebuggerArtifactsCheck(BaseCheck):
         files_scanned = 0
 
         for fpath in iter_project_files(
-            project_root, extensions=_ALL_EXTS, exclude_dirs=excluded
+            project_root,
+            extensions=_ALL_EXTS,
+            exclude_dirs=self.config.get("exclude_dirs") or [],
+            default_excludes=_DEFAULT_EXCLUDE,
+            named_dirs=self.named_dirs(),
         ):
             rel = fpath.relative_to(root)
 

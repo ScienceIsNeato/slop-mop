@@ -900,6 +900,10 @@ class PythonLintFormatCheck(BaseCheck, PythonCheckMixin):
         timed_out = self._timed_out_message("flake8", result)
         if timed_out:
             return timed_out, []
+        if result.returncode == -1 and COMMAND_NOT_FOUND in result.stderr:
+            # Not output to parse: the linter never ran, so say that (#402).
+            missing = "flake8 is not installed, so nothing was linted"
+            return missing, [Finding(message=missing, level=FindingLevel.ERROR)]
         if not result.success and result.output.strip():
             lines = result.output.strip().split("\n")
             findings: List[Finding] = []

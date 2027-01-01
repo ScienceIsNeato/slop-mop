@@ -8,11 +8,33 @@ Format: one `## X.Y.Z` section per release, newest first.
 
 ## 2.20.0
 
-`sm init` decides which gates to switch off. It got that wrong in every new
-repo, and running it again did not put it right.
+Eleven barnacles, filed from using slop-mop on a repo that mixes Python with a
+plain JavaScript app. Most had one thing in common: a gate that had not looked
+at the code reported that the code was fine.
+
+`sm init` also got wrong which gates to switch off. Every new repo started
+with two off that apply, and running it again did not put that right.
 
 ### Behavior changes
 
+- **Asking for a disabled gate now exits 1** — `sm swab -g <gate>` on a gate
+  that `.sb_config.json` switches off printed "NO SLOP DETECTED" and exited 0.
+  It now says the gate did not run, and how to turn it on. In JSON the status
+  is `error` and `data.disabled_gates` lists the gates. If some of the gates
+  named did run, their verdict stands and the disabled ones are listed
+  alongside it. Runs of a whole level (`sm swab`, `sm scour`) keep their exit
+  codes, but no longer print the clean banner when no gate ran. (#397)
+- **`.mjs`, `.cjs`, `.mts` and `.cts` files are checked** — code-sprawl,
+  debugger-artifacts and the other source-reading gates skipped them, so a
+  6,000-line module passed. Expect new findings if you have such files. (#394)
+- **The JavaScript coverage gate fails when its command fails** — a runner that
+  exited non-zero, because a test failed or the project's own stricter
+  threshold was missed, still passed if its report cleared slop-mop's.
+- **Naming a folder that is skipped by default now scans it** — `include_dirs`
+  or `include_paths` naming `dist` was overruled by the built-in skip list.
+  Your own `exclude_dirs` still wins, and a `node_modules` inside the folder
+  stays out. `sm init` points out a skipped folder that holds committed
+  source. (#393)
 - **New repos start with `silenced-gates` and `gate-dodging` on** — both apply
   to any repo with a `.sb_config.json`, and `sm init` asked whether they
   applied before it had written that file. They were recorded as
@@ -33,6 +55,35 @@ repo, and running it again did not put it right.
 
 ### Fixes
 
+- **`sm refit --start` no longer dies after two minutes** — the scour it runs
+  had the 120-second limit meant for git and gh calls. Validation runs, and
+  the commits and pushes that trigger one through a hook, now get an hour.
+  Running out of it is reported as such in refit, buff and audit, rather than
+  as a traceback or as a problem in the code. (#392)
+- **`sm init` configures the test runner a JavaScript project uses** — it wrote
+  jest commands for projects that run something else. It now uses the
+  project's own `test` script, and sets up lcov coverage for `node --test`.
+  For other runners the coverage command is left unset, and the gate warns
+  until you set one. (#396)
+- **The JavaScript test and coverage gates have a `timeout` setting** — it
+  works like the Python one: 300 seconds by default, 600 at most. A coverage
+  run that is stopped no longer scores the previous run's report. (#401)
+- **A missing ESLint config is reported as that** — it was reported as
+  unparseable JSON, and the suggested fix was a command that fails the same
+  way. Other ESLint startup errors now show what ESLint said. (#398)
+- **ESLint and Prettier leave Python virtualenvs alone** — files inside
+  `.venv` failed the gate, and auto-fix reformatted them. (#399)
+- **Python tools are found in a pipx install** — flake8, vulture and radon sit
+  next to slop-mop, where it did not look, so their gates did nothing. A
+  missing flake8 is now reported as missing, not as a parse error. (#402)
+- **Top-level loops and conditionals are not functions** — code-sprawl
+  reported a long `for` block as an oversized function called `for()`. Java
+  and C# methods are also now reported by name. (#395)
+- **silenced-gates only reports gates that could run** — it flagged
+  type-blindness in projects with nothing to type-check, and advised re-running
+  `sm init`, which did not clear it. The advice is now a command that does.
+  (#400)
+- **Repeating `-g` adds gates** — `-g a -g b` ran only `b`.
 - **Re-running `sm init` no longer claims your choice as its own** — a gate
   switched off by editing `.sb_config.json` was marked `disabled_by: init` on
   the next run, and so was one switched off with `sm config --disable`. `sm

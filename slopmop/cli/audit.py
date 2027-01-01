@@ -32,13 +32,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+from slopmop.checks.timeouts import VALIDATION_RUN_TIMEOUT
 from slopmop.reporting.envelope import Status, build_envelope
-from slopmop.utils.proc import bounded_run
+from slopmop.utils.proc import bounded_run, validation_timed_out_line
 
 _DEFAULT_OUTPUT = ".slopmop/audit-report.md"
 _SCHEMA = "slopmop/audit/v1"
@@ -214,6 +216,8 @@ def _run_gate_inventory(
     """
     artifact_path = project_root / ".slopmop" / "audit-gate-inventory.json"
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    # A run that dies early writes nothing; last time's file is not its result.
+    artifact_path.unlink(missing_ok=True)
 
     command = [
         sys.executable,
@@ -238,13 +242,19 @@ def _run_gate_inventory(
     # When not in quiet mode, leave stdout/stderr connected to the
     # terminal so the progress display renders live.  capture_output
     # would silence it completely.
-    bounded_run(
-        command,
-        cwd=str(project_root),
-        capture_output=quiet,
-        text=True,
-        check=False,
-    )
+    try:
+        bounded_run(
+            command,
+            timeout=VALIDATION_RUN_TIMEOUT,
+            cwd=str(project_root),
+            capture_output=quiet,
+            text=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # stderr, so --json output on stdout stays parseable.
+        print(validation_timed_out_line("The gate inventory"), file=sys.stderr)
+        return None
 
     if artifact_path.exists():
         try:

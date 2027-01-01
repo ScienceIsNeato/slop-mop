@@ -4,14 +4,16 @@ Centralizes duplicate strings that appear across multiple checks,
 flagged by the myopia:string-duplication gate.
 """
 
+# Every extension JavaScript and TypeScript source is written in. Gates each kept
+# their own copy; the copies disagreed about .mjs/.cjs, so an ES-module project
+# passed the gates that had forgotten them without being read (#394).
+JS_SOURCE_EXTENSIONS = frozenset(
+    {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
+)
+
 # Skip reasons shared across Python checks
 SKIP_NOT_PYTHON_PROJECT = "Not a Python project"
 SKIP_NO_PYTHON_FILES = "No Python files found"
-
-# Shared across python/tests.py and javascript/tests.py — both use the
-# same 300s timeout and both emit this into error= and Finding.message.
-# Four occurrences before extraction tripped myopia:string-duplication.
-TESTS_TIMED_OUT_MSG = "Tests timed out after 5 minutes"
 
 # Sentinel substring returned by SubprocessRunner when a binary is not
 # found (FileNotFoundError → returncode -1, stderr "Command not found: …").

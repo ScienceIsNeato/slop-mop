@@ -65,6 +65,13 @@ def _set_gate_enabled(cfg: dict[str, Any], full_name: str, enabled: bool) -> Non
             gate_cfg = {}
             gates[gate] = gate_cfg
         gate_cfg["enabled"] = enabled
+        # Whoever runs `sm config` owns the result. Left alone, a gate init had
+        # switched off kept saying so after a person enabled and disabled it,
+        # and refit stopped asking about a choice that was theirs.
+        if enabled:
+            gate_cfg.pop("disabled_by", None)
+        else:
+            gate_cfg["disabled_by"] = "user"
 
     disabled = as_str_list(cfg.get("disabled_gates", []))
     if enabled:

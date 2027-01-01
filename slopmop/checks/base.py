@@ -9,6 +9,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar, Collection, Dict, Iterable, List, Optional
 
+from slopmop.checks.constants import JS_SOURCE_EXTENSIONS
 from slopmop.checks.metadata import Reasoning, builtin_reasoning_for_check_class
 from slopmop.core.result import (
     CheckResult,
@@ -24,7 +26,7 @@ from slopmop.core.result import (
     ScopeInfo,
 )
 from slopmop.subprocess.runner import SubprocessResult, SubprocessRunner, get_runner
-from slopmop.utils import is_path_excluded, normalize_path_filter
+from slopmop.utils import as_str_list, is_path_excluded, normalize_path_filter
 
 logger = logging.getLogger(__name__)
 
@@ -188,9 +190,13 @@ def find_tool(name: str, project_root: str) -> Optional[str]:
     1. project_root/venv/bin/<name>  — local venv (highest priority)
     2. project_root/.venv/bin/<name> — local .venv
     3. $VIRTUAL_ENV/bin/<name>       — currently-activated venv
-    4. shutil.which(<name>)          — system PATH (e.g. pipx-installed sm)
+    4. shutil.which(<name>)          — system PATH
+    5. slop-mop's own environment    — beside the running interpreter
 
-    When sm is installed via pipx, step 4 finds pipx's bundled tools.
+    Step 5 is what makes ``pipx install slopmop[all]`` work by itself. pipx
+    links only slop-mop's own commands onto PATH, so flake8, vulture and radon
+    sit installed in its venv where steps 1-4 never look (#402). It comes last
+    so nothing that resolved before resolves differently now.
     Steps 1-3 ensure the project's own tools are preferred, which matters
     for tools like pytest (plugins), bandit, or semgrep where version
     differences or missing plugins can affect results.
@@ -259,7 +265,17 @@ def find_tool(name: str, project_root: str) -> Optional[str]:
         if _is_usable_tool_path(candidate):
             return str(candidate)
 
-    return shutil.which(name)
+    on_path = shutil.which(name)
+    if on_path:
+        return on_path
+
+    # Not resolve()d: a venv's python is a symlink to the base interpreter, and
+    # following it would leave the environment the tools are installed in.
+    own_bin = Path(sys.executable).parent
+    for candidate in (own_bin / name, own_bin / f"{name}.exe"):
+        if _is_usable_tool_path(candidate):
+            return str(candidate)
+    return None
 
 
 def _module_available(import_name: str) -> bool:
@@ -290,6 +306,11 @@ SCOPE_EXCLUDED_DIRS = {
     "cursor-rules",
     "logs",
 }
+
+
+# Settings through which a project names a directory it wants read. Naming one of
+# SCOPE_EXCLUDED_DIRS here is how hand-written code kept in dist/ gets scanned.
+NAMING_KEYS = ("include_dirs", "src_dirs", "include_paths")
 
 
 # Shared ConfigField description for the near-universal exclude_dirs option,
@@ -351,11 +372,44 @@ def git_project_files(
     return files
 
 
+def normalized_named_dirs(named_dirs: Optional[Iterable[str]]) -> List[str]:
+    """The directories config names outright, longest first.
+
+    ``"."`` names nothing in particular, and a glob names a pattern rather than
+    a directory, except for the ``dist/**`` spelling of ``dist``.
+    """
+    names = {
+        normalize_path_filter(str(value).removesuffix("/**"))
+        for value in (named_dirs or ())
+    }
+    return sorted(
+        (n for n in names if n not in ("", ".") and not any(c in n for c in "*?[")),
+        key=lambda name: (-len(name), name),
+    )
+
+
+def _below_named_dir(rel: Path, named: List[str]) -> Path:
+    """The part of *rel* that default exclusions still have a say in.
+
+    Naming ``dist`` overrides the default that skips ``dist``, and nothing else:
+    ``dist/node_modules/x.js`` is judged as ``node_modules/x.js`` and stays out.
+    """
+    posix = rel.as_posix()
+    for name in named:
+        if posix == name:
+            return Path()
+        if posix.startswith(f"{name}/"):
+            return Path(posix[len(name) + 1 :])
+    return rel
+
+
 def iter_project_files(
     project_root: str,
     extensions: Optional[Collection[str]] = None,
     exclude_dirs: Optional[Iterable[str]] = None,
     include_dirs: Optional[Iterable[str]] = None,
+    default_excludes: Optional[Iterable[str]] = None,
+    named_dirs: Optional[Iterable[str]] = None,
 ) -> List[Path]:
     """Every file a gate is allowed to look at, each rooted at *project_root*.
 
@@ -378,9 +432,17 @@ def iter_project_files(
     cannot run. The fallback prunes as it descends rather than enumerating
     everything and filtering afterwards, because the tree it is protecting
     against is exactly the one that is expensive to enumerate.
+
+    ``exclude_dirs`` is what the project asked to leave out and always wins.
+    ``default_excludes`` is what slop-mop assumes is not source, such as
+    ``dist``; a directory the project lists in ``named_dirs`` overrides it. The
+    two were one set, so an app kept in ``dist/`` could not be scanned whatever
+    the config said (#393).
     """
     root = Path(project_root)
     excluded = set(exclude_dirs or ())
+    defaults = set(default_excludes or ())
+    named = normalized_named_dirs(named_dirs)
     # "." is the project root, so listing it means the whole tree — including
     # alongside other entries. It used to be handled only as the exact list
     # ["."]; any longer list containing it was matched as a literal path
@@ -398,7 +460,10 @@ def iter_project_files(
         # Only when guessing. should_prune_dir() drops every dot-directory,
         # which is right for .venv and wrong for a tracked .github — and git's
         # list has already excluded everything the repo ignores.
-        if prune_dot_dirs and any(should_prune_dir(part) for part in rel.parts[:-1]):
+        below = _below_named_dir(rel, named)
+        if prune_dot_dirs and any(should_prune_dir(part) for part in below.parts[:-1]):
+            return False
+        if defaults and is_path_excluded(below, defaults):
             return False
         if excluded and is_path_excluded(rel, excluded):
             return False
@@ -416,14 +481,22 @@ def iter_project_files(
             if _wanted(rel, prune_dot_dirs=False)
         ]
 
+    def _descend(rel: Path) -> bool:
+        if is_path_excluded(rel, excluded):
+            return False
+        # A named directory has to be reachable through its parents.
+        if any(f"{name}/".startswith(f"{rel.as_posix()}/") for name in named):
+            return True
+        below = _below_named_dir(rel, named)
+        return not should_prune_dir(rel.name) and not is_path_excluded(below, defaults)
+
     found: List[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         # Prune in place so the walk never descends into the expensive trees.
         dirnames[:] = [
             d
             for d in dirnames
-            if not should_prune_dir(d)
-            and not is_path_excluded(Path(dirpath, d).relative_to(root), excluded)
+            if _descend(Path(dirpath, d).relative_to(root))
             and not is_vendored_dir(os.path.join(dirpath, d))
         ]
         for name in filenames:
@@ -679,10 +752,7 @@ def resolve_tool_paths(
 SOURCE_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".py",
-        ".js",
-        ".ts",
-        ".jsx",
-        ".tsx",
+        *JS_SOURCE_EXTENSIONS,
         ".dart",
         ".sh",
         ".bash",
@@ -710,6 +780,7 @@ def count_source_scope(
     include_dirs: Optional[List[str]] = None,
     extensions: Optional[set[str]] = None,
     exclude_dirs: Optional[set[str]] = None,
+    named_dirs: Optional[Iterable[str]] = None,
 ) -> ScopeInfo:
     """Count source files and lines in target directories.
 
@@ -722,20 +793,21 @@ def count_source_scope(
         include_dirs: Directories to scan (relative to root). Defaults to ["."]
         extensions: File extensions to include (e.g. {".py"}). None = all source files
         exclude_dirs: Additional directories to exclude (merged with SCOPE_EXCLUDED_DIRS)
+        named_dirs: Directories config names, which override SCOPE_EXCLUDED_DIRS
 
     Returns:
         ScopeInfo with file and line counts
     """
-    excluded = SCOPE_EXCLUDED_DIRS | (exclude_dirs or set())
-
     total_files = 0
     total_lines = 0
 
     for file_path in iter_project_files(
         project_root,
         extensions=extensions or None,
-        exclude_dirs=excluded,
+        exclude_dirs=exclude_dirs,
         include_dirs=include_dirs,
+        default_excludes=SCOPE_EXCLUDED_DIRS,
+        named_dirs=named_dirs,
     ):
         total_files += 1
         try:
@@ -1410,6 +1482,12 @@ class BaseCheck(ABC):
         """
         # Default implementation provides a generic message
         return "Not applicable to this project"
+
+    def named_dirs(self) -> List[str]:
+        """Directories this gate's config names, which override default skips."""
+        return [
+            value for key in NAMING_KEYS for value in as_str_list(self.config.get(key))
+        ]
 
     def cache_inputs(self, project_root: str) -> Optional[str]:
         """Return a per-check fingerprint, or ``None`` to use the global one.

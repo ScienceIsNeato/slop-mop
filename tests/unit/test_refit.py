@@ -596,7 +596,7 @@ class TestCommitCurrentChanges:
             result.stderr = ""
             return result
 
-        monkeypatch.setattr(refit_mod, "bounded_run", fake_run)
+        monkeypatch.setattr("slopmop.cli._refit_commit.bounded_run", fake_run)
         code, _ = refit_mod._commit_current_changes(tmp_path, "test commit")
 
         assert code == 0
@@ -625,7 +625,8 @@ class TestRunScour:
         artifact_path = tmp_path / ".slopmop" / "refit" / "gate.json"
         captured = {}
 
-        def _fake_run(command, cwd, env, capture_output, text, check):
+        def _fake_run(command, cwd, env, capture_output, text, check, timeout):
+            captured["timeout"] = timeout
             captured["command"] = command
             captured["cwd"] = cwd
             captured["env"] = env
@@ -634,7 +635,7 @@ class TestRunScour:
             captured["check"] = check
             return SimpleNamespace(returncode=0)
 
-        monkeypatch.setattr(refit_mod, "bounded_run", _fake_run)
+        monkeypatch.setattr("slopmop.utils.proc.bounded_run", _fake_run)
 
         exit_code = refit_mod._run_scour(
             tmp_path,

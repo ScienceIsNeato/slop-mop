@@ -21,7 +21,9 @@ def _write_test_config(root: Path, config: dict) -> None:
 
 
 def _make_python_project(root: Path) -> None:
-    """Place a Python project marker."""
+    """Place a Python project marker and something for Python gates to read."""
+    (root / "app.py").write_text("x = 1\n")
+    (root / "test_app.py").write_text("def test_x():\n    assert True\n")
     (root / "pyproject.toml").write_text("[project]\nname = 'demo'\n")
 
 
@@ -132,8 +134,9 @@ class TestStaleApplicability:
         assert "sloppy-formatting.py" in findings[0]
 
     def test_js_gates_disabled_js_present(self, tmp_path: Path):
-        """JavaScript gates disabled but package.json exists → findings."""
+        """JavaScript gates disabled but they would have work to do → findings."""
         _make_javascript_project(tmp_path)
+        (tmp_path / "tsconfig.json").write_text("{}")
         config = {
             "overconfidence": {
                 "enabled": True,
@@ -214,6 +217,49 @@ class TestStaleApplicability:
         findings = check_stale_applicability(tmp_path, config, set())
         assert len(findings) == 1
         assert "sloppy-formatting.py" in findings[0]
+
+        # Enabling the gate alone would leave it off, so the advice says so.
+        assert 'set "enabled": true on laziness' in findings[0]
+
+    def test_gate_that_could_not_run_here_is_not_debt(self, tmp_path: Path):
+        """No tsconfig, no frontend_dirs: nothing clears the warning (#400)."""
+        _make_javascript_project(tmp_path)
+        gates = {"enabled": False, "disabled_by": "init"}
+        config = {
+            "laziness": {"enabled": True, "gates": {"sloppy-frontend.js": gates}},
+            "overconfidence": {"enabled": True, "gates": {"type-blindness.js": gates}},
+        }
+        assert check_stale_applicability(tmp_path, config, set()) == []
+
+        # Something for it to read turns up later: now it is debt, and the
+        # advice names a command that clears it. Re-running init did not.
+        (tmp_path / "tsconfig.json").write_text("{}")
+        (finding,) = check_stale_applicability(tmp_path, config, set())
+        assert "type-blindness.js" in finding and "sloppy-frontend" not in finding
+        assert "sm config --enable" in finding and "sm init" not in finding
+
+    def test_a_gate_with_no_enabled_key_is_running_not_debt(self, tmp_path: Path):
+        _make_python_project(tmp_path)
+        gates = {"sloppy-formatting.py": {"include_dirs": ["."]}}
+        config = {"laziness": {"gates": gates}}
+        assert check_stale_applicability(tmp_path, config, set()) == []
+
+    def test_following_the_advice_clears_the_finding(self, tmp_path: Path):
+        from slopmop.cli.config import _set_gate_enabled
+
+        _make_javascript_project(tmp_path)
+        (tmp_path / "tsconfig.json").write_text("{}")
+        off = {"enabled": False, "disabled_by": "init"}
+        config = {
+            "overconfidence": {"enabled": True, "gates": {"type-blindness.js": off}}
+        }
+        assert check_stale_applicability(tmp_path, config, set())
+        _set_gate_enabled(config, "overconfidence:type-blindness.js", True)
+        assert check_stale_applicability(tmp_path, config, set()) == []
+        assert "disabled_by" not in off
+
+        _set_gate_enabled(config, "overconfidence:type-blindness.js", False)
+        assert off["disabled_by"] == "user"
 
     def test_skips_explicitly_disabled_gates(self, tmp_path: Path):
         """Gates in disabled_gates set are not double-counted."""

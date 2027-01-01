@@ -65,6 +65,7 @@ class TestJavaScriptTestsCheck:
         mock_result = MagicMock()
         mock_result.success = True
         mock_result.timed_out = False
+        mock_result.timed_out = False
         mock_result.output = "Tests passed"
 
         with patch.object(check, "_run_command", return_value=mock_result):
@@ -81,9 +82,11 @@ class TestJavaScriptTestsCheck:
 
         npm_install_result = MagicMock()
         npm_install_result.success = True
+        npm_install_result.timed_out = False
 
         jest_result = MagicMock()
         jest_result.success = True
+        jest_result.timed_out = False
         jest_result.timed_out = False
         jest_result.output = "Tests passed"
 
@@ -103,6 +106,7 @@ class TestJavaScriptTestsCheck:
 
         npm_install_result = MagicMock()
         npm_install_result.success = False
+        npm_install_result.timed_out = False
         npm_install_result.output = "npm ERR! install failed"
 
         with patch.object(check, "_run_command", return_value=npm_install_result):
@@ -150,6 +154,7 @@ class TestJavaScriptTestsCheck:
         mock_result = MagicMock()
         mock_result.success = False
         mock_result.timed_out = False
+        mock_result.timed_out = False
         mock_result.output = "No tests found, exiting with code 1"
 
         with patch.object(check, "_run_command", return_value=mock_result):
@@ -184,6 +189,7 @@ class TestJavaScriptTestsCheck:
             mock = MagicMock()
             mock.success = True
             mock.timed_out = False
+            mock.timed_out = False
             mock.output = "Tests passed"
             return mock
 
@@ -207,6 +213,7 @@ class TestJavaScriptTestsCheck:
             commands_run.append(cmd)
             mock = MagicMock()
             mock.success = True
+            mock.timed_out = False
             mock.timed_out = False
             mock.output = "Tests passed"
             return mock
@@ -244,6 +251,7 @@ class TestJavaScriptTestsCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
         mock_result.timed_out = False
         mock_result.output = "Tests passed"
 
@@ -291,6 +299,7 @@ class TestJavaScriptCoverageCheckBranches:
 
         run_result = MagicMock()
         run_result.success = True
+        run_result.timed_out = False
         run_result.output = "coverage output"
         fallback = check._create_result(status=CheckStatus.PASSED, duration=0.1)
 
@@ -314,6 +323,7 @@ class TestJavaScriptCoverageCheckBranches:
 
         run_result = MagicMock()
         run_result.success = False
+        run_result.timed_out = False
         run_result.output = "No tests found, exiting"
 
         with (
@@ -373,6 +383,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
 
         with patch.object(check, "_run_command", return_value=mock_result) as mock_run:
             result = check.auto_fix(str(tmp_path))
@@ -391,6 +402,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
 
         with patch.object(check, "_run_command", return_value=mock_result) as mock_run:
             result = check.auto_fix(str(tmp_path))
@@ -407,6 +419,7 @@ class TestJavaScriptLintFormatCheck:
 
         prettier_result = MagicMock()
         prettier_result.success = True
+        prettier_result.timed_out = False
 
         with patch.object(check, "_run_command", return_value=prettier_result):
             result = check.auto_fix(str(tmp_path))
@@ -428,6 +441,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
         mock_result.output = ""
         mock_result.stdout = "[]"
 
@@ -464,6 +478,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
         mock_result.output = ""
         mock_result.stdout = "[]"
 
@@ -499,6 +514,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
 
         with patch.object(check, "_run_command", return_value=mock_result) as mock_run:
             result = check.auto_fix(str(tmp_path))
@@ -515,9 +531,11 @@ class TestJavaScriptLintFormatCheck:
 
         npm_result = MagicMock()
         npm_result.success = True
+        npm_result.timed_out = False
 
         lint_result = MagicMock()
         lint_result.success = True
+        lint_result.timed_out = False
         lint_result.output = ""
 
         with patch.object(
@@ -534,6 +552,7 @@ class TestJavaScriptLintFormatCheck:
 
         npm_result = MagicMock()
         npm_result.success = False
+        npm_result.timed_out = False
         npm_result.output = "npm ERR! install failed"
 
         with patch.object(check, "_run_command", return_value=npm_result):
@@ -550,6 +569,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
         mock_result.output = "No errors"
 
         with patch.object(check, "_run_command", return_value=mock_result):
@@ -565,6 +585,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = False
+        mock_result.timed_out = False
         mock_result.output = "5 errors found"
 
         with patch.object(check, "_run_command", return_value=mock_result):
@@ -580,11 +601,13 @@ class TestJavaScriptLintFormatCheck:
 
         eslint_result = MagicMock()
         eslint_result.success = False
+        eslint_result.timed_out = False
         eslint_result.stdout = "not valid json at all: {corrupted"
         eslint_result.output = "not valid json at all: {corrupted"
 
         prettier_result = MagicMock()
         prettier_result.success = True
+        prettier_result.timed_out = False
         prettier_result.output = ""
 
         with patch.object(
@@ -617,6 +640,7 @@ class TestJavaScriptLintFormatCheck:
 
         eslint_result = MagicMock()
         eslint_result.success = False
+        eslint_result.timed_out = False
         eslint_result.stdout = "[]"
         eslint_result.output = (
             "Oops! Something went wrong! :(\n"
@@ -625,6 +649,7 @@ class TestJavaScriptLintFormatCheck:
 
         prettier_result = MagicMock()
         prettier_result.success = True
+        prettier_result.timed_out = False
         prettier_result.output = ""
 
         with patch.object(
@@ -666,6 +691,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
         mock_result.output = ""
 
         with patch.object(check, "_run_command", return_value=mock_result) as mock_run:
@@ -686,6 +712,7 @@ class TestJavaScriptLintFormatCheck:
 
         lint_result = MagicMock()
         lint_result.success = False
+        lint_result.timed_out = False
         lint_result.output = "error"
         lint_result.stdout = json.dumps(
             {
@@ -702,6 +729,7 @@ class TestJavaScriptLintFormatCheck:
 
         fmt_result = MagicMock()
         fmt_result.success = True
+        fmt_result.timed_out = False
         fmt_result.output = ""
 
         with patch.object(check, "_run_command", side_effect=[lint_result, fmt_result]):
@@ -716,11 +744,13 @@ class TestJavaScriptLintFormatCheck:
 
         lint_result = MagicMock()
         lint_result.success = False
+        lint_result.timed_out = False
         lint_result.stdout = "not valid json at all"
         lint_result.output = "not valid json at all"
 
         fmt_result = MagicMock()
         fmt_result.success = True
+        fmt_result.timed_out = False
         fmt_result.output = ""
 
         with patch.object(check, "_run_command", side_effect=[lint_result, fmt_result]):
@@ -740,6 +770,7 @@ class TestJavaScriptLintFormatCheck:
 
         lint_result = MagicMock()
         lint_result.success = False
+        lint_result.timed_out = False
         lint_result.output = "error"
         lint_result.stdout = json.dumps(
             {
@@ -756,6 +787,7 @@ class TestJavaScriptLintFormatCheck:
 
         fmt_result = MagicMock()
         fmt_result.success = True
+        fmt_result.timed_out = False
         fmt_result.output = ""
 
         with patch.object(check, "_run_command", side_effect=[lint_result, fmt_result]):
@@ -775,6 +807,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
 
         with patch.object(check, "_run_command", return_value=mock_result) as mock_run:
             result = check.auto_fix(str(tmp_path))
@@ -794,6 +827,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
         mock_result.output = ""
 
         with patch.object(check, "_run_command", return_value=mock_result) as mock_run:
@@ -817,6 +851,7 @@ class TestJavaScriptLintFormatCheck:
 
         pass_result = MagicMock()
         pass_result.success = True
+        pass_result.timed_out = False
         pass_result.output = ""
         pass_result.stdout = ""
 
@@ -834,11 +869,13 @@ class TestJavaScriptLintFormatCheck:
 
         deno_pass = MagicMock()
         deno_pass.success = True
+        deno_pass.timed_out = False
         deno_pass.output = ""
         deno_pass.stdout = ""
 
         node_fail = MagicMock()
         node_fail.success = False
+        node_fail.timed_out = False
         node_fail.output = "1 error"
         node_fail.stdout = "[]"
 
@@ -862,11 +899,13 @@ class TestJavaScriptLintFormatCheck:
 
         deno_pass = MagicMock()
         deno_pass.success = True
+        deno_pass.timed_out = False
         deno_pass.output = ""
         deno_pass.stdout = ""
 
         npm_fail = MagicMock()
         npm_fail.success = False
+        npm_fail.timed_out = False
         npm_fail.output = "npm install failed"
 
         def side_effect(cmd, **kwargs):
@@ -888,6 +927,7 @@ class TestJavaScriptLintFormatCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
 
         with patch.object(check, "_run_command", return_value=mock_result) as mock_run:
             result = check.auto_fix(str(tmp_path))
@@ -1008,6 +1048,7 @@ class TestFrontendCheck:
 
         mock_result = MagicMock()
         mock_result.success = True
+        mock_result.timed_out = False
         mock_result.output = "Build complete"
 
         with patch.object(check, "_run_command", return_value=mock_result):
@@ -1024,6 +1065,7 @@ class TestFrontendCheck:
 
         mock_result = MagicMock()
         mock_result.success = False
+        mock_result.timed_out = False
         mock_result.output = "Build failed: compilation errors"
 
         with patch.object(check, "_run_command", return_value=mock_result):
@@ -1104,6 +1146,7 @@ class TestJavaScriptTypesCheck:
         mock_result = MagicMock()
         mock_result.success = True
         mock_result.timed_out = False
+        mock_result.timed_out = False
         mock_result.output = ""
 
         with patch.object(check, "_run_command", return_value=mock_result):
@@ -1119,6 +1162,7 @@ class TestJavaScriptTypesCheck:
 
         mock_result = MagicMock()
         mock_result.success = False
+        mock_result.timed_out = False
         mock_result.timed_out = False
         mock_result.output = (
             "error TS2345: Something is wrong\nerror TS2322: Another error"
@@ -1155,9 +1199,11 @@ class TestJavaScriptTypesCheck:
 
         npm_result = MagicMock()
         npm_result.success = True
+        npm_result.timed_out = False
 
         tsc_result = MagicMock()
         tsc_result.success = True
+        tsc_result.timed_out = False
         tsc_result.timed_out = False
         tsc_result.output = ""
 
@@ -1173,6 +1219,7 @@ class TestJavaScriptTypesCheck:
 
         npm_result = MagicMock()
         npm_result.success = False
+        npm_result.timed_out = False
         npm_result.output = "npm ERR!"
 
         with patch.object(check, "_run_command", return_value=npm_result):
@@ -1194,6 +1241,7 @@ class TestJavaScriptTypesCheck:
             commands_run.append(cmd)
             mock_result = MagicMock()
             mock_result.success = True
+            mock_result.timed_out = False
             mock_result.timed_out = False
             mock_result.output = ""
             return mock_result
@@ -1219,6 +1267,7 @@ class TestJavaScriptTypesCheck:
             commands_run.append(cmd)
             mock_result = MagicMock()
             mock_result.success = True
+            mock_result.timed_out = False
             mock_result.timed_out = False
             mock_result.output = ""
             return mock_result

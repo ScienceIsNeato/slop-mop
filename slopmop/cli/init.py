@@ -11,10 +11,20 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, cast
 
 from slopmop import __version__
-from slopmop.checks.base import SCOPE_EXCLUDED_DIRS
+from slopmop.checks.base import (
+    SCOPE_EXCLUDED_DIRS,
+    SOURCE_EXTENSIONS,
+    git_project_files,
+    normalized_named_dirs,
+)
 from slopmop.cli.config import _as_dict, _deep_merge
 from slopmop.cli.detection import detect_project_type
+from slopmop.core.cache import named_dirs_in
 from slopmop.core.gate_config import GateRef, is_gate_enabled
+from slopmop.doctor.sm_env import load_repo_config
+
+# Of the folders skipped by default, the ones people also keep source in.
+_MAYBE_SOURCE_DIRS = frozenset({"dist", "build", "logs"})
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -472,6 +482,39 @@ def _apply_gate_init_config(base_config: Dict[str, Any], project_root: Path) -> 
                 or current_value == default_value
             ):
                 gate_cfg[key] = value
+                if value == "":
+                    print(
+                        f"ℹ️  {full_name}: {key} left unset, because this "
+                        "project's runner has no command that can be guessed. Set "
+                        f"it with: sm config --set {full_name} {key} '<command>'"
+                    )
+
+
+def _print_default_skipped_source(project_root: Path) -> None:
+    """Say so when a folder every gate skips by default holds the repo's code.
+
+    ``dist`` is assumed to be build output. When someone keeps hand-written
+    source there, every gate passed without reading it and nothing said why
+    (#393). git's view is used, so ignored build output is never mentioned.
+    """
+    named = normalized_named_dirs(named_dirs_in(load_repo_config(project_root)))
+    counts: Dict[str, int] = {}
+    for name in git_project_files(str(project_root), set(SOURCE_EXTENSIONS)) or []:
+        parts = Path(name).parts[:-1]
+        for index, part in enumerate(parts):
+            if part in SCOPE_EXCLUDED_DIRS:
+                if part in _MAYBE_SOURCE_DIRS:
+                    folder = "/".join(parts[: index + 1])
+                    counts[folder] = counts.get(folder, 0) + 1
+                break
+    for folder, count in sorted(counts.items()):
+        if folder in named:
+            continue
+        print(
+            f"⚠️  {folder}/ skipped: {count} source file(s) in git. Gates assume it "
+            "is build output. If you write that code by hand, add "
+            f'"include_paths": ["{folder}"] to a category in .sb_config.json.'
+        )
 
 
 def _print_next_steps(config: Dict[str, Any]) -> None:
@@ -807,6 +850,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     print_project_header(str(project_root))
     print()
     _print_detection_results(detected)
+    _print_default_skipped_source(project_root)
 
     if non_interactive:
         config = _build_non_interactive_config(detected, preconfig)

@@ -244,6 +244,29 @@ class TestFindTool:
 
         assert find_tool("vulture", str(tmp_path)) == fallback
 
+    def test_finds_tools_installed_beside_slopmop_itself(self, tmp_path, monkeypatch):
+        """pipx links only sm onto PATH; flake8 stays in its venv (#402)."""
+        base_python = tmp_path / "base" / "python3"
+        base_python.parent.mkdir()
+        base_python.write_text("")
+        pipx_bin = tmp_path / "pipx" / "venvs" / "slopmop" / "bin"
+        pipx_bin.mkdir(parents=True)
+        (pipx_bin / "python").symlink_to(base_python)
+        tool = pipx_bin / "flake8"
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(0o755)
+        monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+        monkeypatch.setattr("sys.executable", str(pipx_bin / "python"))
+        project = tmp_path / "project"
+
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        assert find_tool("flake8", str(project)) == str(tool)
+        assert find_tool("radon", str(project)) is None
+
+        # Only a last resort: whatever PATH already offered is still chosen.
+        monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+        assert find_tool("flake8", str(project)) == "/usr/bin/flake8"
+
 
 class TestHasProjectVenv:
     """Tests for PythonCheckMixin.has_project_venv()."""

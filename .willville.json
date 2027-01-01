@@ -1,7 +1,7 @@
 {
   "agent": {
-    "status": "Fixing setup so new projects start with the right checks on, and re-running it picks up checks that apply now",
-    "direction": "Get the PR reviewed and merged after #403, since the two belong together",
-    "last_update": "2027-01-01T13:25:49Z"
+    "status": "Fixing setup so new projects start with the right checks on, and re-running it picks up checks that apply now — PR #404 up",
+    "direction": "Get it merged and cut 2.20.0, so a check that never looked at the code stops saying the code is clean",
+    "last_update": "2027-01-01T13:45:10Z"
   }
 }
