@@ -1,7 +1,7 @@
 {
   "agent": {
-    "status": "Fixing setup so new projects start with the right checks on, and re-running it picks up checks that apply now — PR #404 up",
-    "direction": "Get it merged and cut 2.20.0, so a check that never looked at the code stops saying the code is clean",
-    "last_update": "2027-01-01T13:45:10Z"
+    "status": "Making the checks run in git worktrees, and keeping them out of projects that never asked for them — PR #405 up",
+    "direction": "Get it merged, then cut 2.20.0 with this and the last two rounds of fixes",
+    "last_update": "2027-01-01T15:31:40Z"
   }
 }

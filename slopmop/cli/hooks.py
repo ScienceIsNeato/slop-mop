@@ -45,13 +45,20 @@ def _global_preamble(hook_name: str, *, capture_stdin: bool) -> str:
 _sm_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 {grab_stdin}# Run the repo's own {hook_name} too — a global hooksPath shadows
 # .git/hooks, so we delegate to keep other tools' hooks working.
-_sm_local="$(git rev-parse --git-dir 2>/dev/null)/hooks/{hook_name}"
+# The common dir, not --git-dir: a worktree's private git dir has no hooks.
+_sm_common=$(git rev-parse --git-common-dir 2>/dev/null)
+_sm_local="$_sm_common/hooks/{hook_name}"
 if [ -x "$_sm_local" ] && ! grep -q "{SB_HOOK_MARKER}" "$_sm_local" 2>/dev/null; then
     {delegate_run}
 fi
-# Only act in onboarded repos so every other repo is left alone.
-if [ ! -f "$_sm_root/.sb_config.json" ] \\
-    && ! grep -q '^\\[tool.slopmop\\]' "$_sm_root/pyproject.toml" 2>/dev/null; then
+# Only act in onboarded repos so every other repo is left alone. A worktree
+# lacks uncommitted config, so look in its main checkout as well.
+_sm_has_config() {{
+    [ -f "$1/.sb_config.json" ] \\
+        || grep -q '^\\[tool\\.slopmop[].]' "$1/pyproject.toml" 2>/dev/null
+}}
+if ! _sm_has_config "$_sm_root" \\
+    && ! {{ [ -f "$_sm_root/.git" ] && _sm_has_config "$_sm_common/.."; }}; then
     exit 0
 fi
 # --- end slop-mop global preamble ---
@@ -92,7 +99,7 @@ def _generate_passthrough_hook(hook_name: str) -> str:
 # Command: passthrough-delegation for {hook_name}
 # Forwards to the repo's own {hook_name} hook so other tools keep working.
 _sm_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-_sm_local="$(git rev-parse --git-dir 2>/dev/null)/hooks/{hook_name}"
+_sm_local="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/{hook_name}"
 if [ -x "$_sm_local" ]; then
     exec "$_sm_local" "$@"
 fi
@@ -100,7 +107,11 @@ fi
 
 
 def get_git_hooks_dir(project_root: Path) -> Optional[Path]:
-    """Find the .git/hooks directory for a project."""
+    """Find the directory git reads a project's own hooks from.
+
+    Linked worktrees share the main checkout's hooks. Git never looks in a
+    worktree's private git dir for them, so a hook written there cannot run.
+    """
     git_dir = project_root / ".git"
     if not git_dir.is_dir():
         # Check if it's a worktree (git file instead of dir)
@@ -111,6 +122,10 @@ def get_git_hooks_dir(project_root: Path) -> Optional[Path]:
                 git_path = Path(content.split(":", 1)[1].strip())
                 if not git_path.is_absolute():
                     git_path = project_root / git_path
+                # Present in a worktree's git dir, absent in a submodule's.
+                common = git_path / "commondir"
+                if common.is_file():
+                    git_path = (git_path / common.read_text().strip()).resolve()
                 return git_path / "hooks"
         return None
     return git_dir / "hooks"

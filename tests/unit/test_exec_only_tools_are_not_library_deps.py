@@ -369,7 +369,7 @@ class TestGitProbesIgnoreInheritedPointers:
     """slop-mop runs from a hook, then runs git against another project.
 
     `git -C <root>` is not enough on its own: a leaked GIT_DIR wins over it.
-    `_main_worktree_root` asked an unrelated repository for its common dir and
+    `main_worktree_root` asked an unrelated repository for its common dir and
     got slop-mop's own checkout back, which would let worktree detection
     borrow a different project's virtualenv and report success.
 
@@ -381,7 +381,7 @@ class TestGitProbesIgnoreInheritedPointers:
         import os
         from unittest.mock import patch
 
-        from slopmop.checks.mixins import _main_worktree_root
+        from slopmop.checks.mixins import main_worktree_root
         from tests.git_helpers import commit_all, init_repo
 
         init_repo(tmp_path)
@@ -389,7 +389,7 @@ class TestGitProbesIgnoreInheritedPointers:
         commit_all(tmp_path)
 
         with patch.dict(os.environ, {"GIT_DIR": str(PROJECT_ROOT / ".git")}):
-            answer = _main_worktree_root(tmp_path)
+            answer = main_worktree_root(tmp_path)
 
         assert (
             answer is None
@@ -400,7 +400,7 @@ class TestGitProbesIgnoreInheritedPointers:
         import os
         from unittest.mock import patch
 
-        from slopmop.checks.mixins import _main_worktree_root
+        from slopmop.checks.mixins import main_worktree_root
         from tests.git_helpers import add_worktree, commit_all, init_repo
 
         main = tmp_path / "main"
@@ -412,7 +412,7 @@ class TestGitProbesIgnoreInheritedPointers:
         add_worktree(main, wt, "feat/x")
 
         with patch.dict(os.environ, {"GIT_DIR": str(PROJECT_ROOT / ".git")}):
-            answer = _main_worktree_root(wt)
+            answer = main_worktree_root(wt)
 
         assert answer is not None
         assert answer.resolve() == main.resolve()

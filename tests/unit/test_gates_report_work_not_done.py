@@ -21,8 +21,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from slopmop.checks.mixins import (
-    _main_worktree_root,
     has_project_venv,
+    main_worktree_root,
     resolve_project_python,
 )
 from slopmop.checks.security import SecurityLocalCheck
@@ -205,7 +205,7 @@ class TestWorktreeFindsTheProjectVenv:
     ) -> None:
         """Guards against a fallback that always fires and hides a real absence."""
         main, _ = worktree
-        assert _main_worktree_root(main) is None
+        assert main_worktree_root(main) is None
 
     def test_a_venvless_project_still_reports_no_venv(self, tmp_path: Path) -> None:
         """The fallback must not invent a venv where the project has none."""
@@ -215,7 +215,7 @@ class TestWorktreeFindsTheProjectVenv:
     def test_non_repo_directory_is_handled(self, tmp_path: Path) -> None:
         """Not every project is a git repo; the probe must not raise."""
         assert has_project_venv(tmp_path) is False
-        assert _main_worktree_root(tmp_path) is None
+        assert main_worktree_root(tmp_path) is None
 
 
 class TestSkippedWorkSaysSoPlainly:

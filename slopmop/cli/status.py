@@ -42,6 +42,7 @@ _CATEGORY_ORDER = [
 # Marker written into slop-mop-managed git hooks.
 # Import the canonical marker from hooks.py to keep in sync.
 from slopmop.cli.hooks import SB_HOOK_MARKER as _SB_HOOK_MARKER
+from slopmop.cli.hooks import get_git_hooks_dir
 from slopmop.core.gate_config import GateRef
 
 
@@ -253,14 +254,13 @@ def _print_gate_inventory(
 
 def _print_hooks_status(root: Path) -> None:
     """Print git hook installation status."""
-    git_dir = root / ".git"
-    hooks_dir = git_dir / "hooks"
+    hooks_dir = get_git_hooks_dir(root)
 
     print()
     print("🪝 HOOKS")
     print("─" * 60)
 
-    if not hooks_dir.exists():
+    if hooks_dir is None or not hooks_dir.exists():
         print("   No hooks directory found")
         print("   Install: sm commit-hooks install")
         return

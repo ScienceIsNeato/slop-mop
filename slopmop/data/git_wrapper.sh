@@ -59,16 +59,44 @@ show_bypass_blocked() {
     echo ""
 }
 
+# Does the repo this command acts on use slop-mop? Its rules apply only there.
+#
+# "Uses" means someone added its config or installed its hook. A .slopmop
+# folder does not count: it is a cache, and appears after one stray run.
+# Checks the folder that holds .git as well as the work tree, so a worktree is
+# covered by its main checkout and --work-tree cannot point the check elsewhere.
+# When the repo cannot be worked out, answer yes and keep the block.
+# Arguments: git's global options (-C <dir> and so on), to find the repo.
+repo_uses_slopmop() {
+    local top common dir
+    top=$(command git "$@" rev-parse --show-toplevel 2>/dev/null)
+    common=$(command git "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    [[ -n "$top" && -n "$common" ]] || return 0
+
+    for dir in "$top" "${common%/.git}"; do
+        [[ -f "$dir/.sb_config.json" ]] && return 0
+        grep -q '^\[tool\.slopmop[].]' "$dir/pyproject.toml" 2>/dev/null && return 0
+    done
+    grep -q "# MANAGED BY SLOP-MOP" "$common/hooks/pre-commit" 2>/dev/null && return 0
+    # A monorepo may keep its config in a subfolder.
+    [[ -n "$(command git "$@" ls-files -- ':(top,glob)**/.sb_config.json' 2>/dev/null)" ]] && return 0
+    command git "$@" grep --cached -q '^\[tool\.slopmop[].]' -- ':(top,glob)**/pyproject.toml' 2>/dev/null
+}
+
 # Checks for environment-variable bypass attempts (SKIP=, PRE_COMMIT_ALLOW_NO_CONFIG).
 # Only meaningful when the subcommand triggers hooks; safe to pass for read-only
 # commands like 'git status' or 'git log'.
+# Arguments: the subcommand, then git's global options.
 check_hook_env_bypasses() {
     local git_command="$1"
+    shift
+    [[ -n "${SKIP:-}${PRE_COMMIT_ALLOW_NO_CONFIG:-}" ]] || return 0
     # No subcommand extracted (e.g. `git --version`, bare `git`) → not hook-triggering.
     [[ -z "$git_command" ]] && return 0
     # Commands that invoke pre-commit / commit-msg hooks.
     local hook_commands="commit merge rebase cherry-pick revert am"
     [[ " $hook_commands " == *" $git_command "* ]] || return 0
+    repo_uses_slopmop "$@" || return 0
 
     if [ ! -z "${SKIP:-}" ]; then
         echo ""
@@ -96,6 +124,52 @@ check_hook_env_bypasses() {
     fi
 }
 
+# Git runs no hooks for these. Only the first option after "commit" is looked
+# at: a later "--dry-run" may be another option's value, such as a message.
+makes_no_commit() {
+    [[ "$1" == "-h" || "$1" == "--help" || "$1" == "--dry-run" ]]
+}
+
+# In a linked worktree, run the repo's slop-mop pre-commit hook when git won't.
+#
+# Worktrees share the main checkout's hooks, and git finds them by itself. But
+# a machine-wide core.hooksPath replaces them, and scripts there that hand over
+# to the repo's own hook tend to look in the worktree's private git dir, which
+# has none. The commit then goes through with no gates and no message.
+#
+# Running the installed hook, rather than sm directly, gives the worktree the
+# same rules as the main checkout: nothing happens where no hook is installed.
+# Arguments: git's global options (-C <dir> and so on), to find the repo.
+run_worktree_gates() {
+    local top
+    top=$(command git "$@" rev-parse --show-toplevel 2>/dev/null) || return 0
+    [[ -f "$top/.git" ]] || return 0  # a directory in the main checkout
+
+    (
+        cd "$top" || exit 0
+        private=$(cd "$(command git rev-parse --git-dir 2>/dev/null)" && pwd -P) || exit 0
+        common=$(cd "$(command git rev-parse --git-common-dir 2>/dev/null)" && pwd -P) || exit 0
+        [[ "$private" != "$common" ]] || exit 0  # a submodule, not a worktree
+
+        hook="$common/hooks/pre-commit"
+        [[ -x "$hook" ]] || exit 0
+        grep -q "# MANAGED BY SLOP-MOP" "$hook" || exit 0
+
+        # With the caller's options: -c core.hooksPath=... changes the answer.
+        active="$(command git "$@" -C "$top" rev-parse --git-path hooks 2>/dev/null)/pre-commit"
+        [[ "$active" -ef "$hook" ]] && exit 0  # git will run it
+        # So will slop-mop's own machine-wide hook, unless it was installed
+        # before it learned about worktrees.
+        if grep -q "slop-mop global hook" "$active" 2>/dev/null \
+            && grep -q -- "--git-common-dir" "$active"; then
+            exit 0
+        fi
+
+        echo "[slop-mop] Your global git hooks skip this repo's gates in worktrees. Running them now." >&2
+        "$hook"
+    )
+}
+
 # Main wrapper logic
 main() {
     # Locate the subcommand: first argument that does not start with '-'.
@@ -103,23 +177,31 @@ main() {
     #   git --no-pager commit -n
     #   git -c key=val commit --no-verify
     local git_command=""
+    local first_option=""
+    local -a global_options=()
     local skip_next=false
     for arg in "$@"; do
+        if [[ -n "$git_command" ]]; then
+            first_option="$arg"
+            break
+        fi
         if $skip_next; then
             skip_next=false
+            global_options+=("$arg")
             continue
         fi
         case "$arg" in
-            -c|-C|-x)
+            -c|-C|-x|--git-dir|--work-tree|--namespace)
                 skip_next=true
+                global_options+=("$arg")
                 ;;
-            -*) ;;
-            *) git_command="$arg"; break ;;
+            -*) global_options+=("$arg") ;;
+            *) git_command="$arg" ;;
         esac
     done
 
     # Check for environment variable bypasses — scoped to hook-triggering commands.
-    check_hook_env_bypasses "$git_command"
+    check_hook_env_bypasses "$git_command" "${global_options[@]}"
 
     # Check for forbidden bypass flags - iterate through actual arguments
     # This avoids false positives from text within -m "message" content
@@ -161,6 +243,7 @@ main() {
         # Check actual flags for bypass attempts
         case "$arg" in
             --no-verify|--no-validate|--no-hooks|--skip-checks)
+                repo_uses_slopmop "${global_options[@]}" || continue
                 show_bypass_blocked "$arg"
                 exit 1
                 ;;
@@ -170,12 +253,17 @@ main() {
                 # Only block for 'commit' where -n means --no-verify.
                 # For 'merge' and 'cherry-pick', -n means --no-commit, not --no-verify.
                 if [[ "$arg" =~ ^-[^-]*n ]] && [[ "$git_command" == "commit" ]]; then
+                    repo_uses_slopmop "${global_options[@]}" || continue
                     show_bypass_blocked "$arg"
                     exit 1
                 fi
                 ;;
         esac
     done
+
+    if [[ "$git_command" == "commit" ]]; then
+        makes_no_commit "$first_option" || run_worktree_gates "${global_options[@]}" || exit 1
+    fi
 
     # Execute the actual git command, passing all arguments through unchanged.
     command git "$@"

@@ -40,3 +40,21 @@ def mk_project_venv(root: Path) -> Path:
     python = bin_dir / "python"
     python.write_text("#!/bin/false\n")
     return python
+
+
+@pytest.fixture(autouse=True)
+def _keep_tests_out_of_the_real_gang(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Never let a test rewrite the developer's own press-ganged shell.
+
+    ``cmd_upgrade`` refreshes an installed gang block in a subprocess. On a
+    machine with one, the upgrade tests did that for real, so running the suite
+    put the working tree's git wrapper into ``~/.slopmop``. Pointing these at
+    an empty folder makes the block look absent; gang tests patch in their own.
+    """
+    from slopmop.cli import gang
+
+    home = tmp_path_factory.getbasetemp() / "no-gang-here"
+    monkeypatch.setattr(gang, "_ALIASES_DEST", home / "aliases.sh")
+    monkeypatch.setattr(gang, "_WRAPPER_DEST", home / "bin" / "git_wrapper.sh")
