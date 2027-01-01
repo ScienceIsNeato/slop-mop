@@ -372,6 +372,9 @@ def git_project_files(
     ones that aren't ignored — exactly "the project's own files", straight from
     the authority that already knows. Returns None when this isn't a git repo
     or git can't be run, so callers fall back to walking.
+
+    A tracked file stays listed after it is deleted, until the deletion is
+    staged. Those are left out: callers open what they are given.
     """
     try:
         result = subprocess.run(  # nosec B603 B607 - fixed argv, no shell
@@ -389,7 +392,7 @@ def git_project_files(
     files = [entry for entry in result.stdout.split("\0") if entry]
     if extensions is not None:
         files = [f for f in files if os.path.splitext(f)[1] in extensions]
-    return files
+    return [f for f in files if os.path.lexists(os.path.join(project_root, f))]
 
 
 def normalized_named_dirs(named_dirs: Optional[Iterable[str]]) -> List[str]:

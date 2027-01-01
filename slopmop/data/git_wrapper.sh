@@ -166,7 +166,8 @@ run_worktree_gates() {
         fi
 
         echo "[slop-mop] Your global git hooks skip this repo's gates in worktrees. Running them now." >&2
-        "$hook"
+        # Git is not running this one, so tell sm that a commit is under way.
+        SLOPMOP_COMMIT_HOOK=1 "$hook"
     )
 }
 

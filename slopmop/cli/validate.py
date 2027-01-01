@@ -22,6 +22,7 @@ from slopmop.core.lock import SmLockError, max_expected_duration, sm_lock
 from slopmop.core.registry import get_registry
 from slopmop.core.result import CheckResult, CheckStatus
 from slopmop.core.run_context import set_run_level
+from slopmop.core.staged_repairs import StagedRepairs
 from slopmop.reporting.adapters import (
     ConsoleAdapter,
     JsonAdapter,
@@ -486,6 +487,12 @@ def _run_validation_locked(
         else:
             auto_fix = True
 
+    # A commit hook judges the working tree but git commits the index, so a
+    # repair has to be staged to count (#390).
+    repairs = StagedRepairs.for_this_commit(project_root) if auto_fix else None
+    if repairs is not None:
+        executor.set_auto_fix_watcher(repairs.watch)
+
     try:
         # Run checks
         summary = executor.run_checks(
@@ -507,6 +514,8 @@ def _run_validation_locked(
             # adapter already shows failure details.  Printing them
             # individually via on_check_complete() too caused
             # double-reported failures (token sink #1).
+
+        repairs_committed = repairs is None or repairs.settle()
 
         # ── Unified output pipeline ─────────────────────────────────
         # RunReport derives everything any adapter needs — once, here.
@@ -584,7 +593,7 @@ def _run_validation_locked(
                 # SARIF went to a file — human output continues below.
             else:
                 print(payload)
-                return 0 if report.succeeded else 1
+                return 0 if report.succeeded and repairs_committed else 1
 
         if json_mode:
             output = JsonAdapter.render(report)
@@ -601,7 +610,7 @@ def _run_validation_locked(
         else:
             ConsoleAdapter(report).render()
 
-        return 0 if report.succeeded else 1
+        return 0 if report.succeeded and repairs_committed else 1
     finally:
         # Ensure display is stopped on any exit
         if dynamic_display:

@@ -5,10 +5,11 @@ dependencies, and implementing fail-fast behavior.
 """
 
 import concurrent.futures
+import contextlib
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Set, Tuple
 
 from slopmop.checks.base import BaseCheck
 from slopmop.core.cache import (
@@ -140,6 +141,13 @@ class CheckExecutor:
             Callable[[List[tuple[str, Optional[str], bool, Optional[str]]]], None]
         ] = None
         self._processing_priority: Dict[str, Tuple[int, int, str]] = {}
+        self._watch_auto_fix: Callable[[], ContextManager[None]] = (
+            contextlib.nullcontext
+        )
+
+    def set_auto_fix_watcher(self, watch: Callable[[], ContextManager[None]]) -> None:
+        """Set a context manager to enter around each gate's auto-fix."""
+        self._watch_auto_fix = watch
 
     def set_progress_callback(self, callback: Callable[[CheckResult], None]) -> None:
         """Set callback for check completion events.
@@ -1113,7 +1121,8 @@ class CheckExecutor:
         # Try auto-fix first if enabled
         if auto_fix and check.can_auto_fix():
             try:
-                fixed = check.auto_fix(project_root)
+                with self._watch_auto_fix():
+                    fixed = check.auto_fix(project_root)
                 if fixed:
                     logger.debug(f"Auto-fixed issues for {check.name}")
             except Exception as e:
