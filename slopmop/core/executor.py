@@ -20,6 +20,7 @@ from slopmop.core.cache import (
     store_result,
 )
 from slopmop.core.gate_config import enable_advice, gate_enablement
+from slopmop.core.named_scope import cannot_check_named_scope
 from slopmop.core.registry import CheckRegistry, get_registry
 from slopmop.core.result import (
     CheckResult,
@@ -365,6 +366,12 @@ class CheckExecutor:
         # Log non-applicable checks with reason
         for check in skipped:
             reason = check.skip_reason(project_root)
+            unchecked = cannot_check_named_scope(check, project_root, config, reason)
+            if unchecked is not None:
+                self._results[check.full_name] = unchecked
+                if self._on_check_complete:
+                    self._on_check_complete(unchecked)
+                continue
             logger.debug(f"Not applicable — {check.full_name}: {reason}")
             self._results[check.full_name] = CheckResult(
                 name=check.full_name,

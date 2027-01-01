@@ -27,6 +27,10 @@ from slopmop.checks.constants import (
     JS_NO_TESTS_FOUND_JEST,
     js_no_tests_fix_suggestion,
 )
+from slopmop.checks.javascript.inline_scripts import (
+    flag_inline_scripts,
+    inline_script_cache_inputs,
+)
 from slopmop.checks.javascript.package_scripts import (
     node_coverage_command,
     non_jest_test_script,
@@ -202,7 +206,14 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
     def is_applicable(self, project_root: str) -> bool:
         return self.is_javascript_project(project_root)
 
+    def cache_inputs(self, project_root: str) -> Optional[str]:
+        return inline_script_cache_inputs(self, project_root)
+
     def run(self, project_root: str) -> CheckResult:
+        """Run the suite, then say what code it could not have covered."""
+        return flag_inline_scripts(self, project_root, self._run_suite(project_root))
+
+    def _run_suite(self, project_root: str) -> CheckResult:
         start_time = time.time()
         if not self.has_javascript_test_files(project_root):
             return self._no_tests_result(
