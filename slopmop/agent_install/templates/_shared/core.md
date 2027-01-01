@@ -17,9 +17,9 @@ when your impulse is the left column, run the right column instead.
 | `gh pr checks <PR#> --watch`, `gh run watch`      | `sm sail` (watches under the hood) — `sm buff watch <PR#>` only for a standalone wait |
 | `gh pr checks <PR#>` (quick snapshot)             | `sm buff status <PR#>`                       |
 | `gh pr view <PR#> --comments`                     | `sm buff <PR#>`                              |
-| `gh pr view <PR#> --json mergeable` (to judge if a PR can merge) | `sm sail` / `sm buff status <PR#>` — `mergeable` only reports git-conflict state, not merge-readiness; a PR with CI in flight is `MERGEABLE` yet not ready |
+| `gh pr view <PR#> --json mergeable` (to judge if a PR can merge) | `sm sail` / `sm buff status <PR#>` — `mergeable` only reports git-conflict state, not merge-readiness. `sm buff status` also reports what the branch rules still ask for |
 | Reading CI logs to find the failing test          | `sm sail` surfaces it; for raw detail use `sm buff inspect <PR#>`, then `gh run list/view` |
-| `gh api ... resolveReviewThread`                  | `sm buff resolve <PR#> <THREAD_ID> --message "..."` |
+| `gh api ... resolveReviewThread`                  | `sm buff resolve <PR#> <THREAD_ID> --message "..."` (for findings in a review's text, pass the review's `PRR_` id) |
 | `gh pr review --approve` after addressing threads | `sm buff verify <PR#>` first                 |
 | `gh pr merge`                                     | **Wait for human decision.** Sail stops at "PR ready for human review." Share the PR, await their merge call. |
 | `gh issue create` for slop-mop tool friction      | `sm barnacle file`                           |

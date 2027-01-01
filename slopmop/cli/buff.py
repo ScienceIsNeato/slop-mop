@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional, cast
 
 from slopmop.checks.timeouts import VALIDATION_RUN_TIMEOUT
+from slopmop.cli._buff_mergeability import fetch_mergeability as _fetch_mergeability
 from slopmop.cli.buff_common import fire_buff_hook as _fire_buff_hook
 from slopmop.cli.buff_common import get_branch_pr_number as _get_branch_pr_number
 from slopmop.cli.buff_common import get_current_branch as _get_current_branch
@@ -549,13 +550,23 @@ def _post_pr_comment(
 
 
 def _resolve_review_thread(project_root: str, thread_id: str) -> None:
-    """Resolve a PR review thread through the internal GitHub adapter."""
+    """Resolve a PR review thread through the internal GitHub adapter.
+
+    Findings in a review's text have no thread. Given the review's own id
+    (``PRR_``, not ``PRRT_``), hide the review as resolved instead.
+    """
 
     mutation = (
         "mutation($threadId: ID!) { "
         "resolveReviewThread(input: {threadId: $threadId}) { "
         "thread { id isResolved } } }"
     )
+    if thread_id.startswith("PRR_"):
+        mutation = (
+            "mutation($threadId: ID!) { "
+            "minimizeComment(input: {subjectId: $threadId, classifier: RESOLVED}) { "
+            "minimizedComment { isMinimized } } }"
+        )
     result = subprocess.run(
         [
             "gh",
@@ -943,6 +954,12 @@ def _render_inspect_failure(
             print(f"ERROR: {feedback_result.error}")
 
 
+def _has_conflicts(payload: dict[str, Any]) -> bool:
+    """Conflicts need work in the branch; other merge blocks wait on people."""
+    merge = cast(dict[str, Any], payload.get("mergeability") or {})
+    return merge.get("state") == "dirty"
+
+
 def _resolve_inspect_verdict(
     scan_exit: int,
     payload: dict[str, Any],
@@ -968,7 +985,8 @@ def _resolve_inspect_verdict(
         scan_kind = str(unavailable.get("kind") or "")
     scan_genuinely_absent = scan_unavailable and scan_kind == "no_workflow_run"
     scan_blocking = scan_exit != 0 and not scan_genuinely_absent
-    exit_code = 1 if (scan_blocking or feedback_blocking) else 0
+    blocked = scan_blocking or feedback_blocking or _has_conflicts(payload)
+    exit_code = 1 if blocked else 0
     return exit_code, scan_unavailable, scan_kind
 
 
@@ -997,6 +1015,9 @@ def _render_inspect_result(
             feedback_result=feedback_result,
             json_output=False,
         )
+        if _has_conflicts(payload):
+            print("Buff inspect: the PR conflicts with its base branch.")
+            print("Next step: merge the base branch in, resolve, then push.")
         return 1
 
     if scan_unavailable:
@@ -1069,6 +1090,9 @@ def _cmd_buff_inspect(args: argparse.Namespace, pr_number: int | None) -> int:
         pr_resolution_source=pr_resolution_source,
         feedback_result=feedback_result,
     )
+
+    merge = _fetch_mergeability(project_root, repo, resolved_pr_number)
+    payload["mergeability"] = {**merge.as_dict(), "detail": merge.describe()}
 
     exit_code, scan_unavailable, scan_kind = _resolve_inspect_verdict(
         scan_exit, payload, feedback_result

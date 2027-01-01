@@ -16,8 +16,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import Any, Dict, List, cast
+from typing import Any, Dict, List, Tuple, cast
 
+from slopmop.checks.pr.review_bodies import (
+    body_findings_as_findings,
+    describe_body_findings,
+    open_body_findings,
+)
 from slopmop.checks.timeouts import QUICK_COMMAND_TIMEOUT
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 
@@ -37,6 +42,19 @@ query($owner: String!, $name: String!, $number: Int!) {
           submittedAt
           author { login }
           commit { oid }
+        }
+      }
+      withText: reviews(
+        last: 50, states: [COMMENTED, CHANGES_REQUESTED, APPROVED]
+      ) {
+        nodes {
+          id
+          url
+          state
+          body
+          isMinimized
+          author { login }
+          comments { totalCount }
         }
       }
     }
@@ -133,6 +151,12 @@ def fetch_blocking_review_state(
         "decision": str(pr_data.get("reviewDecision") or ""),
         "head_oid": head_oid,
         "reviews": blocking,
+        "body_findings": open_body_findings(
+            cast(
+                List[Dict[str, Any]],
+                cast(Dict[str, Any], pr_data.get("withText") or {}).get("nodes") or [],
+            )
+        ),
     }
 
 
@@ -271,6 +295,15 @@ def remediation(reviews: List[Dict[str, Any]]) -> str:
     )
 
 
+def _severity(check: Any, when_blocking: str) -> Tuple[CheckStatus, str]:
+    """Advisory on swab, blocking before the PR, as for unresolved threads."""
+    if not check.config.get("fail_on_unresolved", True):
+        return CheckStatus.WARNED, "fail_on_unresolved is off"
+    if current_run_level() == "swab":
+        return CheckStatus.WARNED, "warning now, failure on scour"
+    return CheckStatus.FAILED, when_blocking
+
+
 def no_threads_result(
     check: Any,
     project_root: str,
@@ -320,6 +353,25 @@ def no_threads_result(
             ],
         )
 
+    in_text = cast(List[Dict[str, Any]], review_state.get("body_findings") or [])
+    if not is_blocked(review_state) and in_text:
+        status, suffix = _severity(check, "open until dealt with")
+        return check._create_result(
+            status=status,
+            duration=duration,
+            output=(
+                f"PR #{pr_number}: findings in review text — {suffix}\n\n"
+                f"{describe_body_findings(pr_number, in_text)}"
+            ),
+            error="Findings in the text of a review are still open",
+            fix_suggestion=(
+                "Deal with each finding, then run the `sm buff resolve` command "
+                "listed above. It hides the review on GitHub as resolved."
+            ),
+            status_detail=f"{sum(int(r['count']) for r in in_text)} in review text",
+            findings=body_findings_as_findings(pr_number, in_text),
+        )
+
     if not is_blocked(review_state):
         return check._create_result(
             status=CheckStatus.PASSED,
@@ -329,16 +381,7 @@ def no_threads_result(
 
     reviews = blocking_reviews(review_state)
     stale_only = all_stale(reviews)
-    fail_on_unresolved = check.config.get("fail_on_unresolved", True)
-    if fail_on_unresolved and current_run_level() == "swab":
-        status = CheckStatus.WARNED
-        suffix = "warning now, failure on scour"
-    elif fail_on_unresolved:
-        status = CheckStatus.FAILED
-        suffix = "the PR cannot merge in this state"
-    else:
-        status = CheckStatus.WARNED
-        suffix = "fail_on_unresolved is off"
+    status, suffix = _severity(check, "the PR cannot merge in this state")
 
     headline = (
         f"PR #{pr_number}: changes requested"

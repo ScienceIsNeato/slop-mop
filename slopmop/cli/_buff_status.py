@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from slopmop.cli._buff_mergeability import Mergeability
+from slopmop.cli._buff_mergeability import fetch_mergeability as _fetch_mergeability
 from slopmop.cli.buff_common import fire_buff_hook as _fire_buff_hook
 from slopmop.cli.buff_common import get_current_branch as _get_current_branch
 from slopmop.cli.buff_common import get_repo_slug as _get_repo_slug
@@ -69,6 +71,20 @@ def _has_post_ci_feedback_check(checks: list[dict[str, Any]]) -> bool:
         str(check.get("name", "")).strip().lower() in _POST_CI_FEEDBACK_CHECK_NAMES
         for check in checks
     )
+
+
+def _merge_verdict(merge: Mergeability, otherwise: str) -> tuple[int, Status, str]:
+    """Exit code, status and overall state once buff's own checks are clean.
+
+    Waiting for an approval is not a failure: nothing in the branch can fix it.
+    Conflicts are. An answer GitHub did not give is never reported as clean.
+    """
+    if merge.needs_work:
+        return 1, Status.FAIL, "merge_blocked"
+    if otherwise != "clean" or merge.can_merge:
+        return 0, Status.OK, otherwise
+    state = "merge_unknown" if merge.can_merge is None else "merge_blocked"
+    return 0, Status.OK, state
 
 
 def _render_status_feedback_blocker(
@@ -260,12 +276,19 @@ def cmd_buff_status(
                 print()
                 print("ℹ️  No CI checks found for this PR")
                 print("   (CI workflow may not be set up yet)")
-            _fire_buff_hook(has_issues=False)
+            merge = _fetch_mergeability(str(project_root), repo, resolved_pr)
+            exit_code, status, state = _merge_verdict(
+                merge, "no_checks_feedback_resolved"
+            )
+            if show_human:
+                print(f"Merge: {merge.describe()}")
+            _fire_buff_hook(has_issues=exit_code != 0)
             return _finish(
-                0,
-                Status.OK,
+                exit_code,
+                status,
                 {
-                    "overall_state": "no_checks_feedback_resolved",
+                    "overall_state": state,
+                    "mergeability": merge.as_dict(),
                     "pr_number": resolved_pr,
                     "checks": {"total": 0},
                     "feedback": _feedback_data(feedback_result),
@@ -376,23 +399,28 @@ def cmd_buff_status(
                 ),
             )
 
+        merge = _fetch_mergeability(str(project_root), repo, resolved_pr)
+        exit_code, status, state = _merge_verdict(merge, "clean")
         if show_human:
             print(format_feedback_state(feedback_result))
+            label = "clean" if state == "clean" else "not ready to merge"
             print(
-                "Final PR state: clean - CI checks passed and PR feedback is resolved"
+                f"Final PR state: {label} - CI checks passed and PR feedback is resolved"
             )
+            print(f"Merge: {merge.describe()}")
             print()
             _print_success_status(completed, total)
-        _fire_buff_hook(has_issues=False)
+        _fire_buff_hook(has_issues=exit_code != 0)
         if show_human and watch:
             elapsed = time.monotonic() - watch_start
             print(f"⏱️  Total watch time: {_format_elapsed(elapsed)}")
             print()
         return _finish(
-            0,
-            Status.OK,
+            exit_code,
+            status,
             {
-                "overall_state": "clean",
+                "overall_state": state,
+                "mergeability": merge.as_dict(),
                 "pr_number": resolved_pr,
                 "checks": checks_summary,
                 "feedback": _feedback_data(feedback_result),
