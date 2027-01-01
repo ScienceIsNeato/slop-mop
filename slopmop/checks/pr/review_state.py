@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import Any, Dict, List, Tuple, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from slopmop.checks.pr.review_bodies import (
     body_findings_as_findings,
@@ -30,7 +30,7 @@ _VERDICT_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED"})
 from slopmop.core.run_context import current_run_level
 
 _REVIEW_STATE_QUERY = """
-query($owner: String!, $name: String!, $number: Int!) {
+query($owner: String!, $name: String!, $number: Int!, $before: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewDecision
@@ -45,8 +45,11 @@ query($owner: String!, $name: String!, $number: Int!) {
         }
       }
       withText: reviews(
-        last: 50, states: [COMMENTED, CHANGES_REQUESTED, APPROVED]
+        last: 100
+        before: $before
+        states: [COMMENTED, CHANGES_REQUESTED, APPROVED]
       ) {
+        pageInfo { hasPreviousPage startCursor }
         nodes {
           id
           url
@@ -61,6 +64,39 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }
 """
+
+
+def query_pull_request(
+    query: str,
+    project_root: str,
+    pr_number: int,
+    owner: str,
+    repo: str,
+    before: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """What *query* says about the PR, or None when it could not be read."""
+    variables = [f"owner={owner}", f"name={repo}", f"number={pr_number}"]
+    if before:
+        variables.append(f"before={before}")
+    command = ["gh", "api", "graphql", "-f", f"query={query}"]
+    for variable in variables:
+        command += ["-F", variable]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=QUICK_COMMAND_TIMEOUT,
+            cwd=project_root,
+        )
+        if result.returncode != 0:
+            return None
+        answer: Any = json.loads(result.stdout)
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
+        return None
+    for key in ("data", "repository", "pullRequest"):
+        answer = cast(Dict[str, Any], answer or {}).get(key)
+    return cast(Dict[str, Any], answer) if answer else None
 
 
 def fetch_blocking_review_state(
@@ -78,41 +114,32 @@ def fetch_blocking_review_state(
     find", and collapsing the two is how a gate ends up reporting a clearance
     it never read. Callers must branch on it before reading ``reviews``.
     """
-    try:
-        result = subprocess.run(
-            [
-                "gh",
-                "api",
-                "graphql",
-                "-F",
-                f"owner={owner}",
-                "-F",
-                f"name={repo}",
-                "-F",
-                f"number={pr_number}",
-                "-f",
-                f"query={_REVIEW_STATE_QUERY}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=QUICK_COMMAND_TIMEOUT,
-            cwd=project_root,
+    pr_data = query_pull_request(
+        _REVIEW_STATE_QUERY, project_root, pr_number, owner, repo
+    )
+    if pr_data is None:
+        return _unavailable()
+
+    # Every page, oldest first: a finding stays open however much came after it.
+    with_text: List[Dict[str, Any]] = []
+    page: Optional[Dict[str, Any]] = pr_data
+    while page is not None:
+        block = cast(Dict[str, Any], page.get("withText") or {})
+        with_text = cast(List[Dict[str, Any]], block.get("nodes") or []) + with_text
+        info = cast(Dict[str, Any], block.get("pageInfo") or {})
+        if not info.get("hasPreviousPage"):
+            break
+        page = query_pull_request(
+            _REVIEW_STATE_QUERY,
+            project_root,
+            pr_number,
+            owner,
+            repo,
+            before=str(info.get("startCursor")),
         )
-        if result.returncode != 0:
+        if page is None:
             return _unavailable()
-        pull_request = (
-            json.loads(result.stdout)
-            .get("data", {})
-            .get("repository", {})
-            .get("pullRequest", {})
-        )
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
-        return _unavailable()
 
-    if not pull_request:
-        return _unavailable()
-
-    pr_data: Dict[str, Any] = cast(Dict[str, Any], pull_request)
     head_oid = str(pr_data.get("headRefOid") or "")
     reviews_block: Dict[str, Any] = cast(Dict[str, Any], pr_data.get("reviews") or {})
     review_nodes: List[Dict[str, Any]] = cast(
@@ -151,12 +178,7 @@ def fetch_blocking_review_state(
         "decision": str(pr_data.get("reviewDecision") or ""),
         "head_oid": head_oid,
         "reviews": blocking,
-        "body_findings": open_body_findings(
-            cast(
-                List[Dict[str, Any]],
-                cast(Dict[str, Any], pr_data.get("withText") or {}).get("nodes") or [],
-            )
-        ),
+        "body_findings": open_body_findings(with_text),
     }
 
 
@@ -304,6 +326,36 @@ def _severity(check: Any, when_blocking: str) -> Tuple[CheckStatus, str]:
     return CheckStatus.FAILED, when_blocking
 
 
+def unread_result(
+    check: Any, pr_number: int, what: str, duration: float
+) -> CheckResult:
+    """The result when GitHub did not answer.
+
+    The one thing this gate must never do is report a clearance it did not
+    read. A failed lookup is reported as a failed lookup.
+    """
+    return check._create_result(
+        status=CheckStatus.WARNED,
+        duration=duration,
+        output=(
+            f"PR #{pr_number}: {what} could not be read — this is not a clean result"
+        ),
+        fix_suggestion=(
+            "Check `gh auth status` and network access, then re-run. "
+            "Until GitHub answers, the PR may still be blocked."
+        ),
+        findings=[
+            Finding(
+                message=(
+                    f"Could not read {what} for PR #{pr_number}; "
+                    "the PR may be blocked."
+                ),
+                level=FindingLevel.WARNING,
+            )
+        ],
+    )
+
+
 def no_threads_result(
     check: Any,
     project_root: str,
@@ -329,29 +381,7 @@ def no_threads_result(
     )
 
     if not is_available(review_state):
-        # The one thing this gate must never do is report a clearance it did
-        # not read. A failed lookup is reported as a failed lookup.
-        return check._create_result(
-            status=CheckStatus.WARNED,
-            duration=duration,
-            output=(
-                f"PR #{pr_number}: no unresolved threads, but the review "
-                "verdict could not be read — this is not a clean result"
-            ),
-            fix_suggestion=(
-                "Check `gh auth status` and network access, then re-run. "
-                "Until the verdict is readable, the PR may still be blocked."
-            ),
-            findings=[
-                Finding(
-                    message=(
-                        f"Could not read the review verdict for PR "
-                        f"#{pr_number}; the PR may be blocked."
-                    ),
-                    level=FindingLevel.WARNING,
-                )
-            ],
-        )
+        return unread_result(check, pr_number, "the review verdict", duration)
 
     in_text = cast(List[Dict[str, Any]], review_state.get("body_findings") or [])
     if not is_blocked(review_state) and in_text:

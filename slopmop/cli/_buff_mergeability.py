@@ -113,12 +113,15 @@ def fetch_mergeability(project_root: str, repo: str, pr_number: int) -> Mergeabi
             break
 
     state = str(answer.get("mergeStateStatus") or "UNKNOWN")
+    # GitHub reports a draft in its own field, next to an otherwise clean state.
+    if answer.get("isDraft") and state not in ("BLOCKED", "DIRTY", "BEHIND"):
+        state = "DRAFT"
     if state == "UNKNOWN":
         return Mergeability(state, None)
     reasons: List[str] = []
     if state in _STATE_REASONS:
         reasons.append(_STATE_REASONS[state])
-    elif answer.get("isDraft"):
+    if answer.get("isDraft") and state != "DRAFT":
         reasons.append(_STATE_REASONS["DRAFT"])
     decision = answer.get("reviewDecision")
     if decision == "CHANGES_REQUESTED":

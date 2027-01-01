@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from slopmop.checks.pr import comments as comments_mod
 from slopmop.checks.pr import review_state
 from slopmop.checks.pr.comments import PRCommentsCheck
 from slopmop.checks.pr.review_bodies import open_body_findings
@@ -66,6 +67,19 @@ class TestReadingMergeability:
         assert merge.can_merge is False
         assert not merge.needs_work
         assert "extra approval" in merge.describe()
+
+    @pytest.mark.parametrize("state", ["CLEAN", "BLOCKED", "DIRTY"])
+    def test_a_draft_cannot_merge(
+        self, monkeypatch: pytest.MonkeyPatch, state: str
+    ) -> None:
+        view = {"mergeStateStatus": state, "isDraft": True, "baseRefName": "main"}
+        monkeypatch.setattr(
+            merge_mod, "_gh_json", lambda _r, *a: None if a[0] == "api" else view
+        )
+        merge = fetch_mergeability("/r", "o/r", 1)
+        assert merge.can_merge is False
+        assert "it is a draft" in merge.describe()
+        assert merge.needs_work is (state == "DIRTY")
 
     def test_conflicts_need_work(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _gh(monkeypatch, None, "DIRTY")
@@ -226,6 +240,54 @@ class TestFindingsInReviewText:
         result = check.run(str(tmp_path))
         assert result.status is CheckStatus.FAILED
         assert "sm buff resolve 7 PRR_1" in result.output
+
+    def _pages(
+        self, monkeypatch: pytest.MonkeyPatch, older: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """The state read when the finding is on the second page back."""
+
+        def reply(command: List[str], **_kwargs: Any) -> Any:
+            block: Optional[Dict[str, Any]] = older
+            if "before=cursor" not in command:
+                info = {"hasPreviousPage": True, "startCursor": "cursor"}
+                block = {"nodes": [_review_holding("thanks")], "pageInfo": info}
+            pull_request = {"headRefOid": "abc", "withText": block}
+            data = {"repository": {"pullRequest": pull_request}}
+            return Mock(returncode=0 if block else 1, stdout=json.dumps({"data": data}))
+
+        monkeypatch.setattr(review_state.subprocess, "run", reply)
+        return review_state.fetch_blocking_review_state("/r", 7, "o", "r")
+
+    def test_older_pages_are_read_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        state = self._pages(monkeypatch, {"nodes": [_review_holding(OUTSIDE)]})
+        assert [r["count"] for r in state["body_findings"]] == [1]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            Mock(returncode=1, stdout=""),
+            Mock(returncode=0, stdout='{"data": {"repository": null}}'),
+            Mock(returncode=0, stdout="not json"),
+        ],
+    )
+    def test_threads_that_cannot_be_read_are_not_no_threads(
+        self, monkeypatch: pytest.MonkeyPatch, reply: Any
+    ) -> None:
+        check = PRCommentsCheck({})
+        monkeypatch.setattr(check, "_detect_pr_number", lambda *_a: 7)
+        monkeypatch.setattr(check, "_get_repo_info", lambda *_a: ("o", "r"))
+        monkeypatch.setattr(check, "_detect_pending_reviews", lambda *_a: None)
+        clear = {"available": True, "reviews": [], "body_findings": []}
+        monkeypatch.setattr(check, "_get_blocking_review_state", lambda *_a: clear)
+        monkeypatch.setattr(comments_mod.subprocess, "run", lambda *_a, **_k: reply)
+        result = check.run("/r")
+        assert result.status is CheckStatus.WARNED
+        assert "threads could not be read" in result.output
+
+    def test_a_page_that_cannot_be_read_is_not_an_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert self._pages(monkeypatch, None)["available"] is False
 
     @pytest.mark.parametrize(
         ("target", "mutation"),
