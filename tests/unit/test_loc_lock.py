@@ -751,6 +751,16 @@ class TestBlocksAreNotFunctions:
         source = "void run(int a) {\n}\nelse if (a) {\n}\n"
         assert self._names(source, ".c") == ["run"]
 
+    @pytest.mark.parametrize(
+        ("source", "ext", "name"),
+        [
+            ("pub fn with() {\n}\n", ".rs", "with"),
+            ("func catch() {\n}\n", ".go", "catch"),
+        ],
+    )
+    def test_declared_functions_may_be_named_like_a_block(self, source, ext, name):
+        assert self._names(source, ext) == [name]
+
     def test_java_methods_are_called_by_name(self):
         source = "  public void lock() {\n  }\n"
         assert self._names(source, ".java") == ["lock"]

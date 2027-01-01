@@ -162,12 +162,17 @@ class JsonAdapter:
             )
 
         for result in report.disabled_requests:
+            advice = result.fix_suggestion or f"sm config --enable {result.name}"
             diagnostics.append(
                 Diagnostic(
                     code="gate_disabled",
                     level="warn",
-                    message=f"{result.name} did not run: {result.output}",
-                    suggested_command=f"sm config --enable {result.name}",
+                    message=(
+                        f"{result.name} did not run: {result.output}. "
+                        f"To turn it on: {advice}"
+                    ),
+                    # Only when it is a command, and all there is to do.
+                    suggested_command=advice if advice.startswith("sm ") else None,
                 )
             )
 
@@ -343,7 +348,8 @@ class ConsoleAdapter:
     def _render_disabled_requests(self) -> None:
         for result in self.report.disabled_requests:
             print(f"   {result.name} did not run. {result.output}")
-            print(f"   ▸ to turn it on: sm config --enable {result.name}")
+            if result.fix_suggestion:
+                print(f"   ▸ to turn it on: {result.fix_suggestion}")
 
     def _render_success(self) -> None:
         r = self.report

@@ -160,12 +160,18 @@ def hash_file_scope(
     return hasher.hexdigest()
 
 
-def compute_fingerprint(project_root: str) -> str:
+def compute_fingerprint(
+    project_root: str, config: Optional[Dict[str, Any]] = None
+) -> str:
     """Compute a project-wide fingerprint from source file mtimes and config.
 
     The fingerprint changes whenever:
     - Any source file is created, modified, or deleted
     - .sb_config.json changes
+
+    *config* is the resolved configuration the run uses. Directories can be
+    named in pyproject.toml or ``SB_CONFIG_FILE`` as well as .sb_config.json,
+    so without it only the last of those is consulted.
 
     Returns a hex digest string.
     """
@@ -187,6 +193,9 @@ def compute_fingerprint(project_root: str) -> str:
             hasher.update(b"config:unreadable")
     else:
         hasher.update(b"config:missing")
+    if config is not None:
+        named_dirs = named_dirs_in(config)
+    hasher.update(f"named:{sorted(set(named_dirs))}".encode())
 
     # 2. Collect paths, sort, then stream reads into the hasher.
     # Content hashing rather than mtime: IDE auto-saves, git checkouts,

@@ -16,9 +16,10 @@ import os
 import tempfile
 import time
 from pathlib import PurePath
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from slopmop.checks.base import (
+    SCOPE_EXCLUDED_DIRS,
     BaseCheck,
     CheckRole,
     ConfigField,
@@ -29,6 +30,7 @@ from slopmop.checks.base import (
     ScopeInfo,
     ToolContext,
     count_source_scope,
+    iter_project_files,
     normalized_named_dirs,
     should_prune_dir,
 )
@@ -40,6 +42,13 @@ DEFAULT_THRESHOLD = 5.0  # Percent duplication allowed
 MIN_TOKENS = 50
 MIN_LINES = 5
 _SCANNED_EXTENSIONS = frozenset({".py"}) | JS_SOURCE_EXTENSIONS
+
+
+def _relative_name(name: str, project_root: str) -> str:
+    """A jscpd file name as a posix path from the project root."""
+    if os.path.isabs(name):
+        name = os.path.relpath(os.path.realpath(name), os.path.realpath(project_root))
+    return os.path.normpath(name).replace(os.sep, "/")
 
 
 class RepeatedCodeCheck(BaseCheck):
@@ -268,10 +277,46 @@ class RepeatedCodeCheck(BaseCheck):
         except (json.JSONDecodeError, IOError):
             return None
 
-    def _format_result(self, report: dict[str, Any], duration: float) -> CheckResult:
+    def _files_in_scope(self, project_root: str) -> Optional[Set[str]]:
+        """Files this gate may report on, or None when jscpd's own list will do.
+
+        jscpd ignores by bare name, so letting it into a named ``dist`` also
+        lets it into every other ``dist``. Those are outside the gate's scope
+        and its cache key, so they must not reach the verdict either.
+        """
+        if not normalized_named_dirs(self.named_dirs()):
+            return None
+        return {
+            path.relative_to(project_root).as_posix()
+            for path in iter_project_files(
+                project_root,
+                extensions=_SCANNED_EXTENSIONS,
+                include_dirs=self.config.get("include_dirs") or ["."],
+                default_excludes=SCOPE_EXCLUDED_DIRS,
+                named_dirs=self.named_dirs(),
+            )
+        }
+
+    def _format_result(
+        self,
+        report: dict[str, Any],
+        duration: float,
+        project_root: Optional[str] = None,
+    ) -> CheckResult:
         """Format the check result from parsed report."""
         raw_duplicates = report.get("duplicates", [])
         duplicates = self._filter_duplicates(raw_duplicates)
+        scope = self._files_in_scope(project_root) if project_root else None
+        if project_root and scope is not None:
+            duplicates = [
+                dup
+                for dup in duplicates
+                if all(
+                    _relative_name(dup.get(side, {}).get("name", ""), project_root)
+                    in scope
+                    for side in ("firstFile", "secondFile")
+                )
+            ]
         stats = report.get("statistics", {})
         total_lines = stats.get("total", {}).get("lines", 0)
         if len(duplicates) < len(raw_duplicates) and total_lines > 0:
@@ -419,7 +464,7 @@ class RepeatedCodeCheck(BaseCheck):
                     error="Failed to parse jscpd report",
                 )
 
-            return self._format_result(report, duration)
+            return self._format_result(report, duration, project_root)
 
     def measure_scope(self, project_root: str) -> Optional[ScopeInfo]:
         """Measure scope — counts files across all supported languages."""

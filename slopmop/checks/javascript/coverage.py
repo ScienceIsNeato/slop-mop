@@ -47,6 +47,7 @@ from slopmop.constants import (
     NPM_INSTALL_FAILED,
 )
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
+from slopmop.subprocess.runner import SubprocessResult
 
 DEFAULT_THRESHOLD = 80
 MAX_FILES_TO_SHOW = 5
@@ -255,13 +256,15 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
 
         coverage_data = self._parse_coverage_report(project_root)
         if coverage_data:
-            return self._evaluate_coverage(coverage_data, result.output, duration)
+            return self._unless_command_failed(
+                self._evaluate_coverage(coverage_data, result.output, duration), result
+            )
 
         # Fallback: parse from console output
         coverage = self._parse_coverage_output(result.output)
         fallback_result = self._evaluate_console_coverage(coverage, duration)
         if fallback_result is not None:
-            return fallback_result
+            return self._unless_command_failed(fallback_result, result)
 
         if "No tests found" in result.output:
             return self._no_tests_result(
@@ -286,6 +289,29 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
             findings=[
                 Finding(message="Coverage command failed", level=FindingLevel.ERROR)
             ],
+        )
+
+    def _unless_command_failed(
+        self, verdict: CheckResult, result: SubprocessResult
+    ) -> CheckResult:
+        """*verdict*, unless it is a pass from a command that reported failure.
+
+        A runner exits non-zero when a test fails or coverage misses the
+        project's own threshold, and can still write a report that clears ours.
+        """
+        if result.success or verdict.status == CheckStatus.FAILED:
+            return verdict
+        message = (
+            f"Coverage command failed (exit {result.returncode}), though its report "
+            "meets this gate's threshold. A test failed, or the project sets a "
+            "stricter threshold of its own"
+        )
+        return self._create_result(
+            status=CheckStatus.FAILED,
+            duration=verdict.duration,
+            output=result.output,
+            error=message,
+            findings=[Finding(message=message, level=FindingLevel.ERROR)],
         )
 
     def _get_coverage_command(self) -> List[str]:

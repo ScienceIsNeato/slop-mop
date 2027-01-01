@@ -123,9 +123,11 @@ def test_finish_without_a_plan_does_not_ask_for_decisions(tmp_path, capsys):
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        ('{"data": {"disabled_gates": ["a:b"]}}', True),
-        ('{"data": {"disabled_gates": ["a:c"]}}', False),
-        ('{"data": {}}', False),
+        ('{"status": "error", "data": {"disabled_gates": ["a:b"]}}', True),
+        ('{"status": "error", "data": {"disabled_gates": ["a:c"]}}', False),
+        # The gate is off, but something it depends on ran and failed.
+        ('{"status": "fail", "data": {"disabled_gates": ["a:b"]}}', False),
+        ('{"status": "error", "data": {}}', False),
         ("[]", False),
         ("nope", False),
     ],

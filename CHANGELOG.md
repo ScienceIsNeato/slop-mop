@@ -24,6 +24,9 @@ at the code reported that the code was fine.
 - **`.mjs`, `.cjs`, `.mts` and `.cts` files are checked** — code-sprawl,
   debugger-artifacts and the other source-reading gates skipped them, so a
   6,000-line module passed. Expect new findings if you have such files. (#394)
+- **The JavaScript coverage gate fails when its command fails** — a runner that
+  exited non-zero, because a test failed or the project's own stricter
+  threshold was missed, still passed if its report cleared slop-mop's.
 - **Naming a folder that is skipped by default now scans it** — `include_dirs`
   or `include_paths` naming `dist` was overruled by the built-in skip list.
   Your own `exclude_dirs` still wins, and a `node_modules` inside the folder

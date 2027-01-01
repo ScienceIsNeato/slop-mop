@@ -705,10 +705,14 @@ class LocLockCheck(BaseCheck):
             )
         elif extension in {".go"}:
             return self._find_brace_functions(
-                lines, r"^\s*func\s+(?:\([^)]*\)\s+)?(\w+)\s*\("
+                lines,
+                r"^\s*func\s+(?:\([^)]*\)\s+)?(\w+)\s*\(",
+                declares=True,
             )
         elif extension in {".rs"}:
-            return self._find_brace_functions(lines, r"^\s*(?:pub\s+)?fn\s+(\w+)")
+            return self._find_brace_functions(
+                lines, r"^\s*(?:pub\s+)?fn\s+(\w+)", declares=True
+            )
         elif extension in {".rb"}:
             return self._find_ruby_functions(lines)
         elif extension in {".sh", ".bash"}:
@@ -788,9 +792,13 @@ class LocLockCheck(BaseCheck):
         return functions
 
     def _find_brace_functions(
-        self, lines: List[str], pattern_str: str
+        self, lines: List[str], pattern_str: str, *, declares: bool = False
     ) -> List[Tuple[str, int, int]]:
-        """Find functions in brace-delimited languages."""
+        """Find functions in brace-delimited languages.
+
+        *declares* says the pattern matches a declaring keyword, like Go's
+        ``func``, so ``func catch()`` cannot be mistaken for a catch block.
+        """
         functions: List[Tuple[str, int, int]] = []
         pattern = re.compile(pattern_str)
 
@@ -799,7 +807,7 @@ class LocLockCheck(BaseCheck):
             match = pattern.match(lines[i])
             # Last group: patterns with a modifier group put the name after it.
             func_name = match.group(match.lastindex or 0) if match else ""
-            if match and func_name not in _BLOCK_KEYWORDS:
+            if match and (declares or func_name not in _BLOCK_KEYWORDS):
                 start_line = i + 1
                 end_line = self._find_brace_end(lines, i)
                 func_lines = end_line - i

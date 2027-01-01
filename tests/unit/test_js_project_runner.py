@@ -64,6 +64,9 @@ class TestInitPicksTheProjectsOwnRunner:
         "script",
         [
             "node --test && echo done",
+            "node --test test/a.test.mjs > /dev/null",
+            "node --test test/a.test.mjs>out.txt",
+            "node --test $TEST_FILES",
             "node --test --test-reporter=spec",
             "NODE_ENV=test node --test",
             "node run-tests.js",
@@ -130,6 +133,33 @@ class TestInitPicksTheProjectsOwnRunner:
         result = check.run(root)
         assert result.status == CheckStatus.PASSED, result.output
         assert "unavailable" not in result.output
+
+
+class TestCoverageCommandFailed:
+    """A report above our threshold does not excuse a runner that said no."""
+
+    def _run(self, js_project, tmp_path, pct, result):
+        (tmp_path / "coverage").mkdir()
+        (tmp_path / "coverage" / "coverage-summary.json").write_text(
+            json.dumps({"total": {"lines": {"pct": pct}}})
+        )
+        check = JavaScriptCoverageCheck({"threshold": 80})
+        with patch.object(check, "_run_command", return_value=result):
+            return check.run(js_project("node --test"))
+
+    def test_report_passes_but_the_command_failed(self, js_project, tmp_path):
+        result = self._run(js_project, tmp_path, 90, _ran(1, "needs 100%"))
+        assert result.status == CheckStatus.FAILED
+        assert "exit 1" in result.error and "needs 100%" in result.output
+
+    def test_report_passes_and_so_did_the_command(self, js_project, tmp_path):
+        result = self._run(js_project, tmp_path, 90, _ran())
+        assert result.status == CheckStatus.PASSED
+
+    def test_low_coverage_keeps_its_own_message(self, js_project, tmp_path):
+        result = self._run(js_project, tmp_path, 10, _ran(1))
+        assert result.status == CheckStatus.FAILED
+        assert "exit 1" not in (result.error or "")
 
 
 class TestSuiteTimeout:

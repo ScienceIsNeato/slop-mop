@@ -16,6 +16,7 @@ import slopmop.cli.refit as _refit
 from slopmop.cli._refit_formatting import (
     drain_formatting_before_commit as _drain_before_commit,
 )
+from slopmop.reporting.envelope import Status
 from slopmop.utils.proc import RUN_TIMED_OUT, validation_timed_out_line
 
 _HEAD_DRIFT_NEXT_ACTION = (
@@ -31,10 +32,17 @@ _MAX_SURFACED_FINDINGS = 5
 
 
 def _artifact_says_disabled(artifact_path: Path, gate: str) -> bool:
-    """True when scour declined to run *gate* because config disables it."""
+    """True when config disables *gate* and that is all scour had against it.
+
+    The ``error`` status means nothing failed. A disabled gate's prerequisites
+    still run, and when one of those fails the status is ``fail``: that has to
+    stop the plan, not advance it.
+    """
     try:
-        data = json.loads(artifact_path.read_text(encoding="utf-8"))["data"]
-        return gate in data.get("disabled_gates", [])
+        envelope = json.loads(artifact_path.read_text(encoding="utf-8"))
+        return envelope["status"] == Status.ERROR.value and gate in envelope[
+            "data"
+        ].get("disabled_gates", [])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 

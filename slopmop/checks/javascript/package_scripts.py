@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
 SHELL_OPERATORS = frozenset({"&&", "||", ";", "|"})
+_SHELL_SYNTAX = frozenset("&|;<>$`")
 
 # What `npm init` writes when nobody has chosen a test runner.
 _NPM_PLACEHOLDER = "no test specified"
@@ -76,9 +77,11 @@ def node_coverage_command(script: str, report_path: str) -> Optional[str]:
         return None
     if tokens[:1] != ["node"] or "--test" not in tokens:
         return None
-    if SHELL_OPERATORS & set(tokens) or any(
-        token.startswith("--test-reporter") for token in tokens
-    ):
+    if any(token.startswith("--test-reporter") for token in tokens):
+        return None
+    # Commands run without a shell, so redirection, pipes, expansions and the
+    # like cannot be carried over.
+    if _SHELL_SYNTAX & set(script):
         return None
     return shlex.join(
         [

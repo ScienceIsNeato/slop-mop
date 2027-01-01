@@ -423,12 +423,14 @@ class RunReport:
         """The verdict behind the exit code.
 
         ``all_passed`` means nothing failed, which is also true when nothing
-        was looked at. Naming a gate is asking for its verdict; if every gate
-        named is switched off there is none to give, and exit 0 was read as a
-        pass (#397).
+        was looked at. Naming a gate is asking for its verdict. If config
+        switches off a gate that was named and no other one named reached a
+        verdict, there is none to give, and exit 0 was read as a pass (#397).
         """
-        refused = len(self.disabled_requests)
-        if refused and refused == len(set(self.requested_gates)):
+        reached = [*self.passed, *self.warned, *self.failed, *self.errored]
+        if self.disabled_requests and not any(
+            r.name in self.requested_gates for r in reached
+        ):
             return False
         return self.summary.all_passed
 

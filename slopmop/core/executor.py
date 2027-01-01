@@ -18,7 +18,7 @@ from slopmop.core.cache import (
     save_cache,
     store_result,
 )
-from slopmop.core.gate_config import gate_enablement
+from slopmop.core.gate_config import enable_advice, gate_enablement
 from slopmop.core.registry import CheckRegistry, get_registry
 from slopmop.core.result import (
     CheckResult,
@@ -252,7 +252,7 @@ class CheckExecutor:
                 "Cache reads disabled via --no-cache; "
                 "fresh results will still be written back"
             )
-        self._fingerprint = compute_fingerprint(project_root)
+        self._fingerprint = compute_fingerprint(project_root, config)
         self._cache_dirty = False
 
         # Get check instances
@@ -292,10 +292,12 @@ class CheckExecutor:
 
         # Filter out disabled checks (by config), including dependents
         disabled_gates: Dict[str, str] = {}  # gate -> why
+        how_to_enable: Dict[str, str] = {}
         for check in checks:
             is_enabled, reason = _is_gate_enabled_in_config(check, config)
             if not is_enabled:
                 disabled_gates[check.full_name] = DISABLED_IN_CONFIG
+                how_to_enable[check.full_name] = enable_advice(config, check.full_name)
                 if self._on_check_disabled:
                     self._on_check_disabled(check.full_name)
                 else:
@@ -315,6 +317,8 @@ class CheckExecutor:
                             disabled_gates[check.full_name] = (
                                 f"Needs {dep}, which is disabled in config"
                             )
+                            # Its own switch is already on; the dependency's isn't.
+                            how_to_enable[check.full_name] = how_to_enable[dep]
                             if self._on_check_disabled:
                                 self._on_check_disabled(check.full_name)
                             else:
@@ -333,6 +337,7 @@ class CheckExecutor:
                     status=CheckStatus.SKIPPED,
                     duration=0,
                     output=disabled_gates[check.full_name],
+                    fix_suggestion=how_to_enable[check.full_name],
                     skip_reason=SkipReason.DISABLED,
                 )
 

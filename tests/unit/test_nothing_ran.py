@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from slopmop.core.gate_config import enable_advice
 from slopmop.core.result import (
     CheckResult,
     CheckStatus,
@@ -100,12 +101,51 @@ def test_a_passing_dependency_does_not_stand_in_for_the_gate(capsys):
     """The disabled gate pulled in a dependency, and only that one ran."""
     dependency = CheckResult("a:dep", CheckStatus.PASSED, 0.1)
     off = _skip("a:b", SkipReason.DISABLED)
+    off.fix_suggestion = enable_advice({}, "a:b")
     report = _report(dependency, off, requested_gates=["a:b"])
     assert not report.succeeded
     ConsoleAdapter(report).render()
     out = capsys.readouterr().out
     assert "NO SLOP" not in out
     assert "NOT CHECKED" in out and "sm config --enable a:b" in out
+
+
+def test_disabled_plus_not_applicable_is_still_no_verdict():
+    off = _skip("a:b", SkipReason.DISABLED)
+    absent = _skip("a:c", SkipReason.NOT_APPLICABLE, status=CheckStatus.NOT_APPLICABLE)
+    report = _report(off, absent, requested_gates=["a:b", "a:c"])
+    envelope = JsonAdapter.render(report)
+    assert (envelope["status"], envelope["exit_code"]) == ("error", 1)
+
+
+@pytest.mark.parametrize(
+    ("config", "advice"),
+    [
+        ({}, "sm config --enable a:b"),
+        ({"a": {"enabled": False}}, 'set "enabled": true on "a" in .sb_config.json'),
+        (
+            {"a": {"enabled": False, "gates": {"b": {"enabled": False}}}},
+            'set "enabled": true on "a" in .sb_config.json, '
+            "then sm config --enable a:b",
+        ),
+    ],
+)
+def test_advice_turns_on_everything_that_is_off(config, advice):
+    """`sm config --enable` leaves a disabled category disabled."""
+    assert enable_advice(config, "a:b") == advice
+
+
+def test_a_gate_blocked_by_its_dependency_points_at_the_dependency(
+    gate_off_repo, capsys
+):
+    """Enabling the gate asked for would change nothing: it is already on."""
+    formatting = {"gates": {"sloppy-formatting.py": {"enabled": False}}}
+    (gate_off_repo / ".sb_config.json").write_text(json.dumps({"laziness": formatting}))
+    assert _swab(gate_off_repo, "-g", "overconfidence:untested-code.py", "--json") == 1
+    (diagnostic,) = json.loads(capsys.readouterr().out)["diagnostics"]
+    assert "Needs laziness:sloppy-formatting.py" in diagnostic["message"]
+    enable = "sm config --enable laziness:sloppy-formatting.py"
+    assert diagnostic["suggested_command"] == enable
 
 
 def test_a_failure_still_reads_as_a_failure():

@@ -101,6 +101,42 @@ def test_an_edit_in_a_named_folder_is_not_served_from_cache(dist_project):
     assert before[0] != after[0] and before[1] != after[1]
 
 
+def test_folders_named_outside_sb_config_are_fingerprinted_too(dist_project):
+    """pyproject.toml and SB_CONFIG_FILE can name them as well."""
+    resolved = {"myopia": {"gates": {"code-sprawl": {"include_paths": ["dist"]}}}}
+    before = compute_fingerprint(str(dist_project), resolved)
+    (dist_project / "dist" / "app.js").write_text("changed();\n")
+    assert compute_fingerprint(str(dist_project), resolved) != before
+
+
+def test_clones_outside_the_named_folder_are_not_reported(dist_project):
+    """jscpd ignores by bare name, so freeing one dist/ frees them all."""
+    (dist_project / "dist" / "b.js").write_text(LONG)
+    check = RepeatedCodeCheck({"include_dirs": [".", "dist"], "threshold": 0})
+
+    def clone(first, second):
+        ends = {"startLoc": {"line": 1}, "endLoc": {"line": 9}}
+        return {
+            "lines": 10,
+            "firstFile": {"name": first, **ends},
+            "secondFile": {"name": second, **ends},
+        }
+
+    def files(*clones):
+        report = {
+            "duplicates": list(clones),
+            "statistics": {"total": {"lines": 100, "percentage": 50}},
+        }
+        result = check._format_result(report, 0.1, str(dist_project))
+        return [finding.file for finding in result.findings]
+
+    absolute = str(dist_project / "dist" / "app.js")
+    outside = clone("packages/a/dist/y.js", "dist/app.js")
+    assert files(outside) == []
+    assert files(outside, clone("dist/b.js", "dist/app.js")) == ["dist/b.js"]
+    assert files(clone(absolute, "dist/b.js")) == [absolute]
+
+
 def test_unreadable_config_still_fingerprints(tmp_path):
     (tmp_path / ".sb_config.json").write_text("{not json")
     assert compute_fingerprint(str(tmp_path))
