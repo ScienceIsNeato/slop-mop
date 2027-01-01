@@ -59,16 +59,43 @@ show_bypass_blocked() {
     echo ""
 }
 
+# Does the repo this command acts on use slop-mop? Its rules apply only there.
+#
+# "Uses" means someone added its config or installed its hook. A .slopmop
+# folder does not count: it is a cache, and appears after one stray run.
+# Checks the folder that holds .git as well as the work tree, so a worktree is
+# covered by its main checkout and --work-tree cannot point the check elsewhere.
+# When the repo cannot be worked out, answer yes and keep the block.
+# Arguments: git's global options (-C <dir> and so on), to find the repo.
+repo_uses_slopmop() {
+    local top common dir
+    top=$(command git "$@" rev-parse --show-toplevel 2>/dev/null)
+    common=$(command git "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+    [[ -n "$top" && -n "$common" ]] || return 0
+
+    for dir in "$top" "${common%/.git}"; do
+        [[ -f "$dir/.sb_config.json" ]] && return 0
+        grep -q '^\[tool\.slopmop[].]' "$dir/pyproject.toml" 2>/dev/null && return 0
+    done
+    grep -q "# MANAGED BY SLOP-MOP" "$common/hooks/pre-commit" 2>/dev/null && return 0
+    # A monorepo may keep its config in a subfolder.
+    [[ -n "$(command git "$@" ls-files -- ':(top,glob)**/.sb_config.json' 2>/dev/null)" ]]
+}
+
 # Checks for environment-variable bypass attempts (SKIP=, PRE_COMMIT_ALLOW_NO_CONFIG).
 # Only meaningful when the subcommand triggers hooks; safe to pass for read-only
 # commands like 'git status' or 'git log'.
+# Arguments: the subcommand, then git's global options.
 check_hook_env_bypasses() {
     local git_command="$1"
+    shift
+    [[ -n "${SKIP:-}${PRE_COMMIT_ALLOW_NO_CONFIG:-}" ]] || return 0
     # No subcommand extracted (e.g. `git --version`, bare `git`) → not hook-triggering.
     [[ -z "$git_command" ]] && return 0
     # Commands that invoke pre-commit / commit-msg hooks.
     local hook_commands="commit merge rebase cherry-pick revert am"
     [[ " $hook_commands " == *" $git_command "* ]] || return 0
+    repo_uses_slopmop "$@" || return 0
 
     if [ ! -z "${SKIP:-}" ]; then
         echo ""
@@ -166,7 +193,7 @@ main() {
     done
 
     # Check for environment variable bypasses — scoped to hook-triggering commands.
-    check_hook_env_bypasses "$git_command"
+    check_hook_env_bypasses "$git_command" "${global_options[@]}"
 
     # Check for forbidden bypass flags - iterate through actual arguments
     # This avoids false positives from text within -m "message" content
@@ -208,6 +235,7 @@ main() {
         # Check actual flags for bypass attempts
         case "$arg" in
             --no-verify|--no-validate|--no-hooks|--skip-checks)
+                repo_uses_slopmop "${global_options[@]}" || continue
                 show_bypass_blocked "$arg"
                 exit 1
                 ;;
@@ -217,6 +245,7 @@ main() {
                 # Only block for 'commit' where -n means --no-verify.
                 # For 'merge' and 'cherry-pick', -n means --no-commit, not --no-verify.
                 if [[ "$arg" =~ ^-[^-]*n ]] && [[ "$git_command" == "commit" ]]; then
+                    repo_uses_slopmop "${global_options[@]}" || continue
                     show_bypass_blocked "$arg"
                     exit 1
                 fi

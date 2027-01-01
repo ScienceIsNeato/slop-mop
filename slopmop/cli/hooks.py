@@ -55,7 +55,7 @@ fi
 # lacks an uncommitted config file, so look in its main checkout as well.
 if [ ! -f "$_sm_root/.sb_config.json" ] \\
     && ! {{ [ -f "$_sm_root/.git" ] && [ -f "$_sm_common/../.sb_config.json" ]; }} \\
-    && ! grep -q '^\\[tool.slopmop\\]' "$_sm_root/pyproject.toml" 2>/dev/null; then
+    && ! grep -q '^\\[tool\\.slopmop[].]' "$_sm_root/pyproject.toml" 2>/dev/null; then
     exit 0
 fi
 # --- end slop-mop global preamble ---

@@ -338,7 +338,7 @@ class TestGlobalHooks:
         # Delegates to the repo-local hook so other tools keep working...
         assert '"$_sm_local" "$@" || exit $?' in script
         # ...and only runs slop-mop in onboarded repos (else exit 0).
-        assert ".sb_config.json" in script and "tool.slopmop" in script
+        assert ".sb_config.json" in script and "pyproject.toml" in script
         assert _is_posix_sh(script)
 
     def test_global_pre_push_captures_stdin_and_feeds_guard(self):

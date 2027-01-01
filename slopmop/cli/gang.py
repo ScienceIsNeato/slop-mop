@@ -149,13 +149,25 @@ def _guard_call(cmd: str, indent: int) -> str:
 
     Pure parameter expansion — no ``dirname`` subprocess per directory level,
     which the shared helper spawned on every intercepted command.
+
+    The marker is slop-mop's config, which someone chose to add. It used to be
+    a ``.slopmop`` folder, and ``gang press`` keeps its own files in
+    ``~/.slopmop``, so every repo under the home folder was enforced on. The
+    walk stops at the repo's own ``.git`` folder, so a repo cloned inside a
+    slop-mop project is not mistaken for part of it. A ``.git`` *file* marks a
+    worktree or submodule, which may well belong to the project above.
     """
     spaces = " " * indent
     return "\n".join(
         [
-            f'{spaces}local _d="$PWD"',
-            f'{spaces}while [[ -n "$_d" && ! -d "$_d/.slopmop" ]]; do _d="${{_d%/*}}"; done',
-            f'{spaces}[[ -n "$_d" ]] || {{ command {cmd} "$@"; return; }}',
+            f'{spaces}local _d="$PWD" _sm_on=""',
+            f'{spaces}while [[ -n "$_d" ]]; do',
+            f'{spaces}    [[ -f "$_d/.sb_config.json" ]] && _sm_on=1',
+            f'{spaces}    [[ -f "$_d/pyproject.toml" && "$(<"$_d/pyproject.toml")" == *"[tool.slopmop"* ]] && _sm_on=1',
+            f'{spaces}    [[ -n "$_sm_on" || -d "$_d/.git" ]] && break',
+            f'{spaces}    _d="${{_d%/*}}"',
+            f"{spaces}done",
+            f'{spaces}[[ -n "$_sm_on" ]] || {{ command {cmd} "$@"; return; }}',
         ]
     )
 
@@ -428,11 +440,11 @@ def _show_confirm_warning() -> None:
     print('  alias git="$HOME/.slopmop/bin/git_wrapper.sh"')
     print()
     print("What that means for you:")
-    print("  • Commands are intercepted in ALL repositories on this machine,")
-    print("    not just slop-mop repos — your other projects are affected")
+    print("  • Commands are intercepted in every repo that has slop-mop config")
+    print("    (.sb_config.json or [tool.slopmop]); other repos are left alone")
     print("  • Each intercepted command logs a message and runs sm instead")
     print("  • If slopmop is later uninstalled, intercepts fall through gracefully")
-    print("  • git commit --no-verify is blocked in ALL repos (git wrapper)")
+    print("  • git commit --no-verify is blocked in those repos (git wrapper)")
     print("  • git commit in a worktree runs the repo's slop-mop pre-commit hook")
     print("    when your global git hooks would skip it (git wrapper)")
     print("  • Other users on this machine are NOT affected")

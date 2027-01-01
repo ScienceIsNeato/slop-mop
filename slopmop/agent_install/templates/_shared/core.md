@@ -48,8 +48,9 @@ when your impulse is the left column, run the right column instead.
 - **NEVER** bypass or silence a failing check.  If a gate is wrong,
   fix the gate.  If your env is wrong, `sm doctor` will tell you.
 - **On a press-ganged machine** these rules are enforced at the shell level:
-  `sm gang press` installs system-wide command intercepts that conscript forbidden
-  tools into sm equivalents automatically, blocking bypass attempts.
+  `sm gang press` installs command intercepts that conscript forbidden tools into
+  sm equivalents automatically, blocking bypass attempts. They act only in repos
+  that have slop-mop config.
   (`press` = Royal Navy term for forcible conscription; `sm gang discharge` removes them.)
 
 ### Excluding paths from all gates

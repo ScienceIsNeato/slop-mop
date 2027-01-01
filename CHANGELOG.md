@@ -42,6 +42,12 @@ Commit gates could also skip git worktrees without a word.
   applied before it had written that file. They were recorded as
   `enabled: false, disabled_by: init` in every newly initialized repo. Expect
   both to run after a fresh init (`gate-dodging` also needs a git repo).
+- **`sm gang press` leaves repos without slop-mop alone** — it blocked `mypy`,
+  `pytest` and the rest in every repo under your home folder, because it took
+  its own `~/.slopmop` folder as a sign of a slop-mop repo. It also blocked
+  `git commit --no-verify` everywhere. Both now apply only where there is a
+  `.sb_config.json` or a `[tool.slopmop]` section, or, for `--no-verify`, an
+  installed slop-mop hook. A leftover `.slopmop` cache folder no longer counts
 - **`sm gang press` makes commit gates run in git worktrees** — if your global
   git hooks skip the repo's own hook there, the git wrapper now runs it before
   `git commit`, and a failure stops the commit. Only slop-mop's own pre-commit

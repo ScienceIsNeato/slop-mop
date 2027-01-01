@@ -229,6 +229,18 @@ class TestOurGlobalHookInAWorktree:
         _make_empty_commit(checkouts.worktree)
         assert checkouts.sm_runs() == ["linked"]
 
+    def test_pyproject_with_only_gate_tables_counts_as_using_it(
+        self, checkouts: Checkouts
+    ):
+        """``[tool.slopmop.<category>...]`` configures it without a bare table."""
+        (checkouts.main / ".sb_config.json").unlink()
+        (checkouts.main / "pyproject.toml").write_text(
+            '[tool.slopmop.myopia.gates."x"]\nenabled = true\n'
+        )
+        checkouts.use_global_hook(_generate_hook_script("swab", global_install=True))
+        _make_empty_commit(checkouts.main)
+        assert checkouts.sm_runs() == ["main"]
+
     def test_repo_that_does_not_use_slop_mop_is_left_alone(self, checkouts: Checkouts):
         (checkouts.main / ".sb_config.json").unlink()
         checkouts.use_global_hook(_generate_hook_script("swab", global_install=True))
