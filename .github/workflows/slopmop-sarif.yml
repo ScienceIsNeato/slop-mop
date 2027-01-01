@@ -360,7 +360,10 @@ jobs:
           pip install pytest
 
       - name: Run Docker integration tests
+        # Without pipefail the step takes tee's exit code, and a failing test
+        # leaves the job green.
         run: |
+          set -o pipefail
           source .venv/bin/activate
           python -m pytest tests/integration/test_docker_install.py \
             -v --tb=long -m integration 2>&1 | tee docker-test-output.txt

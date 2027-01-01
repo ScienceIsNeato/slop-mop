@@ -40,8 +40,12 @@ RUN pip install --no-cache-dir \
     black isort autoflake flake8 ruff \
     vulture radon \
     bandit detect-secrets \
-    mypy \
+    mypy pyright \
     pytest pytest-cov pytest-testmon diff-cover
+
+# The pyright package downloads the real pyright on first use. Do it here, so
+# container runs neither wait for it nor depend on the download.
+RUN pyright --version
 
 # Git identity so checkout / status operations don't complain
 RUN git config --global user.email "test@slop-mop.dev" \

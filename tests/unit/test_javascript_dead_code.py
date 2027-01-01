@@ -415,6 +415,42 @@ class TestParseKnipOutput:
         findings = self.check._parse_knip_output(json.dumps(data))
         assert len(findings) == 2
 
+    def test_every_kind_knip_6_reports_is_a_finding(self):
+        """Captured from knip 6.59: files and enumMembers are lists there."""
+        empty = {"binaries": [], "catalog": [], "exports": [], "files": []}
+        at = {"line": 1, "col": 41, "pos": 40}
+        issues = [
+            {**empty, "file": "src/unused.ts", "files": [{"name": "src/unused.ts"}]},
+            {
+                **empty,
+                "file": "package.json",
+                "binaries": [{"name": "nosuchbin"}],
+                "dependencies": [{"name": "left-pad", **at}],
+                "devDependencies": [{"name": "jest", **at}],
+            },
+            {
+                **empty,
+                "file": "src/a.ts",
+                "unlisted": [{"name": "chalk", **at}],
+                "unresolved": [{"name": "./gone", **at}],
+                "enumMembers": [{"namespace": "E", "name": "B", **at}],
+                "someNewKind": [{"name": "later", **at}],
+            },
+        ]
+        output = json.dumps({"issues": issues, "suppressed": []})
+        findings = self.check._parse_knip_output(output)
+        assert [f.message for f in findings] == [
+            "Unused file: src/unused.ts",
+            "Command not provided by package.json: nosuchbin",
+            "Unused dependency: left-pad",
+            "Unused dev dependency: jest",
+            "Used but not in package.json: chalk",
+            "Import that does not resolve: ./gone",
+            "Unused enum member: E.B",
+            "someNewKind: later",
+        ]
+        assert (findings[2].line, findings[2].column) == (1, 41)
+
     def test_non_dict_entries_skipped(self):
         data = [
             "not a dict",

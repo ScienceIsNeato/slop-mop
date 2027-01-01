@@ -74,6 +74,9 @@ jobs:
           source .venv/bin/activate
           pip install --upgrade pip
           pip install -e ".[all]"
+          # In its own environment, as in the code scanning workflow: in this
+          # venv, pip-audit would audit semgrep's dependencies too.
+          pipx install semgrep
 
       - name: Build string-duplication tool
         run: |

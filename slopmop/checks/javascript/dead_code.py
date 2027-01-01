@@ -3,7 +3,7 @@
 import json
 import os
 import time
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
 
 from slopmop.checks.base import (
     BaseCheck,
@@ -18,6 +18,23 @@ from slopmop.checks.timeouts import SLOW_TOOL_TIMEOUT
 from slopmop.constants import NPM_INSTALL_FAILED
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 from slopmop.utils.jsonc import loads_jsonc
+
+_LABELS = {
+    "exports": "Unused export",
+    "nsExports": "Unused export",
+    "types": "Unused type",
+    "nsTypes": "Unused type",
+    "duplicates": "Duplicate export",
+    "enumMembers": "Unused enum member",
+    "classMembers": "Unused class member",
+    "namespaceMembers": "Unused namespace member",
+    "dependencies": "Unused dependency",
+    "devDependencies": "Unused dev dependency",
+    "optionalPeerDependencies": "Optional peer dependency in use",
+    "unlisted": "Used but not in package.json",
+    "binaries": "Command not provided by package.json",
+    "unresolved": "Import that does not resolve",
+}
 
 
 class JavaScriptDeadCodeCheck(BaseCheck, JavaScriptCheckMixin):
@@ -285,90 +302,56 @@ class JavaScriptDeadCodeCheck(BaseCheck, JavaScriptCheckMixin):
         for raw_entry in cast(List[Any], raw):
             if not isinstance(raw_entry, dict):
                 continue
-            file_entry = cast(Dict[str, Any], raw_entry)
-            filepath: str = file_entry.get("file") or ""
-
-            if file_entry.get("files") is True:
-                findings.append(
-                    Finding(
-                        message=f"Unused file: {filepath}",
-                        level=FindingLevel.WARNING,
-                        file=filepath,
-                    )
-                )
-                continue
-
-            findings.extend(self._parse_symbol_findings(file_entry, filepath))
-            findings.extend(self._parse_member_findings(file_entry, filepath))
-
+            findings.extend(_findings_for_file(cast(Dict[str, Any], raw_entry)))
         return findings
 
-    def _parse_symbol_findings(
-        self, file_entry: Dict[str, Any], filepath: str
-    ) -> List[Finding]:
-        """Parse flat symbol-level knip issues (exports, types, duplicates, unresolved)."""
-        findings: List[Finding] = []
-        for issue_type in ("exports", "types", "unresolved", "duplicates"):
-            raw_symbols: Any = file_entry.get(issue_type)
-            if not raw_symbols:
-                continue
-            symbols: List[Any]
-            if issue_type == "duplicates":
-                flat: List[Any] = []
-                for group in raw_symbols:
-                    if isinstance(group, list):
-                        flat.extend(cast(List[Any], group))
-                    else:
-                        flat.append(group)
-                symbols = flat
+
+def _findings_for_file(file_entry: Dict[str, Any]) -> List[Finding]:
+    """Every issue knip lists for one file, whatever kind it is.
+
+    knip adds kinds and changes their shape between majors, and it runs
+    unpinned. A kind without a label here is reported under knip's own name: an
+    issue left out reads as a crash, or not at all.
+    """
+    filepath = str(file_entry.get("file") or "")
+    # ``true`` before knip 6, a list naming the file since.
+    if file_entry.get("files"):
+        return [_finding(f"Unused file: {filepath}", filepath, {})]
+    return [
+        _finding(
+            f"{_LABELS.get(kind, kind)}: {parent}{symbol.get('name') or ''}",
+            filepath,
+            symbol,
+        )
+        for kind, value in file_entry.items()
+        for parent, symbol in _symbols(value)
+    ]
+
+
+def _symbols(value: Any, parent: str = "") -> Iterator[Tuple[str, Dict[str, Any]]]:
+    """Each symbol in *value*, with the prefix that says what it belongs to.
+
+    Symbols come in a list, in a list of groups (duplicates), or in a mapping
+    from the enum or class they are in, which newer versions put in the symbol.
+    """
+    if isinstance(value, list):
+        for item in cast(List[Any], value):
+            if isinstance(item, dict):
+                symbol = cast(Dict[str, Any], item)
+                owner = symbol.get("namespace")
+                yield (f"{owner}." if owner else parent), symbol
             else:
-                symbols = raw_symbols
-            for raw_sym in symbols:
-                if not isinstance(raw_sym, dict):
-                    continue
-                sym = cast(Dict[str, Any], raw_sym)
-                name: str = sym.get("name") or ""
-                line: Optional[int] = sym.get("line")
-                col: Optional[int] = sym.get("col")
-                findings.append(
-                    Finding(
-                        message=f"Unused {issue_type.rstrip('s')}: {name}",
-                        level=FindingLevel.WARNING,
-                        file=filepath,
-                        line=line,
-                        column=col,
-                    )
-                )
-        return findings
+                yield from _symbols(item, parent)
+    elif isinstance(value, dict):
+        for name, members in cast(Dict[str, Any], value).items():
+            yield from _symbols(members, f"{name}.")
 
-    def _parse_member_findings(
-        self, file_entry: Dict[str, Any], filepath: str
-    ) -> List[Finding]:
-        """Parse nested member knip issues (enumMembers, classMembers)."""
-        findings: List[Finding] = []
-        for issue_type in ("enumMembers", "classMembers"):
-            raw_members_map: Any = file_entry.get(issue_type)
-            if not isinstance(raw_members_map, dict):
-                continue
-            members_map = cast(Dict[str, Any], raw_members_map)
-            for parent_name, raw_members in members_map.items():
-                if not isinstance(raw_members, list):
-                    continue
-                raw_member: Any
-                for raw_member in cast(List[Any], raw_members):
-                    if not isinstance(raw_member, dict):
-                        continue
-                    sym = cast(Dict[str, Any], raw_member)
-                    name: str = sym.get("name") or ""
-                    line: Optional[int] = sym.get("line")
-                    col: Optional[int] = sym.get("col")
-                    findings.append(
-                        Finding(
-                            message=f"Unused {issue_type[:-1]}: {parent_name}.{name}",
-                            level=FindingLevel.WARNING,
-                            file=filepath,
-                            line=line,
-                            column=col,
-                        )
-                    )
-        return findings
+
+def _finding(message: str, filepath: str, symbol: Dict[str, Any]) -> Finding:
+    return Finding(
+        message=message,
+        level=FindingLevel.WARNING,
+        file=filepath,
+        line=symbol.get("line"),
+        column=symbol.get("col"),
+    )
