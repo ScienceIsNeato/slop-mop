@@ -156,7 +156,15 @@ def isolated_git_env(monkeypatch, tmp_path_factory):
     workstations). Point git at an empty global config and a null system
     config so tests see the same bare environment CI does. Env vars propagate
     to every subprocess the code under test spawns.
+
+    Also drop the repo git names for its hooks. The suite runs inside a
+    pre-commit hook, where ``GIT_INDEX_FILE`` is set and, in a worktree,
+    ``GIT_DIR`` too. Those win over the working directory, so a test's commit
+    could land in the repo being committed.
     """
+    for var in list(os.environ):
+        if var.startswith("GIT_") and not var.startswith("GIT_CONFIG"):
+            monkeypatch.delenv(var)
     fake_global = tmp_path_factory.mktemp("gitcfg") / "gitconfig"
     fake_global.write_text("", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(fake_global))

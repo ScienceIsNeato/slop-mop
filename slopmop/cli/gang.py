@@ -433,6 +433,8 @@ def _show_confirm_warning() -> None:
     print("  • Each intercepted command logs a message and runs sm instead")
     print("  • If slopmop is later uninstalled, intercepts fall through gracefully")
     print("  • git commit --no-verify is blocked in ALL repos (git wrapper)")
+    print("  • git commit in a worktree runs the repo's slop-mop pre-commit hook")
+    print("    when your global git hooks would skip it (git wrapper)")
     print("  • Other users on this machine are NOT affected")
     print("  • To remove: sm gang discharge")
     print("  • Emergency removal without sm:")

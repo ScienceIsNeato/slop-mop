@@ -145,6 +145,12 @@ to be redone on a fresh one. It fails open (offline commits are never
 blocked) and leaves integration, never-pushed, and base-tracking branches
 alone. Override a single commit with `git commit --no-verify`.
 
+Linked git worktrees share the main checkout's hooks, so the gates run there
+too. A custom global `core.hooksPath` can break that: if your own hook looks in
+`git rev-parse --git-dir`, a worktree has no hooks there. Use
+`--git-common-dir` instead, or run `sm gang press`, whose git wrapper runs the
+skipped hook for you.
+
 ## The Loop
 
 Slop-mop has five verbs you will actually use:

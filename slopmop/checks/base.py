@@ -183,21 +183,82 @@ class ToolContext(Enum):
     DENO = "deno"
 
 
+def _is_usable_tool_path(path: Path) -> bool:
+    """Return True when path exists, is executable, and has a valid shebang.
+
+    Some stale virtualenv entrypoints are executable files whose shebang
+    points to a deleted interpreter ("bad interpreter"). Treat those as
+    unusable so we can fall back to a working binary on PATH.
+    """
+    if not path.exists() or not path.is_file() or not os.access(path, os.X_OK):
+        return False
+
+    try:
+        with path.open("rb") as f:
+            first_line = f.readline(256).strip()
+    except OSError:
+        return False
+
+    if not first_line.startswith(b"#!"):
+        return True
+
+    shebang = first_line[2:].decode("utf-8", errors="ignore").strip()
+    if not shebang:
+        return True
+
+    parts = shebang.split()
+    interpreter = parts[0]
+
+    # Handles shebangs like: #!/usr/bin/env python3
+    if interpreter.endswith("/env") and len(parts) > 1:
+        return shutil.which(parts[1]) is not None
+
+    if Path(interpreter).is_absolute():
+        return Path(interpreter).exists()
+
+    return shutil.which(interpreter) is not None
+
+
+def _find_in_project_venvs(name: str, root: Path) -> Optional[str]:
+    """Look for *name* in the project's venvs, then in its main checkout's."""
+    checkouts = [root]
+    if (root / ".git").is_file():  # a worktree or submodule; skip git otherwise
+        from slopmop.checks.mixins import main_worktree_root
+
+        main_checkout = main_worktree_root(root)
+        if main_checkout is not None:
+            checkouts.append(main_checkout)
+    for checkout in checkouts:
+        for venv_dir in ["venv", ".venv"]:
+            candidate = checkout / venv_dir / "bin" / name
+            if _is_usable_tool_path(candidate):
+                return str(candidate)
+            # Windows
+            candidate = checkout / venv_dir / "Scripts" / f"{name}.exe"
+            if _is_usable_tool_path(candidate):
+                return str(candidate)
+    return None
+
+
 def find_tool(name: str, project_root: str) -> Optional[str]:
     """Find a tool executable, preferring the project's own environment.
 
     Resolution order:
     1. project_root/venv/bin/<name>  — local venv (highest priority)
     2. project_root/.venv/bin/<name> — local .venv
-    3. $VIRTUAL_ENV/bin/<name>       — currently-activated venv
-    4. shutil.which(<name>)          — system PATH
-    5. slop-mop's own environment    — beside the running interpreter
+    3. the same two, in the main checkout, when this is a git worktree
+    4. $VIRTUAL_ENV/bin/<name>       — currently-activated venv
+    5. shutil.which(<name>)          — system PATH
+    6. slop-mop's own environment    — beside the running interpreter
 
-    Step 5 is what makes ``pipx install slopmop[all]`` work by itself. pipx
+    Step 3 matches ``resolve_project_python``. Without it a worktree ran the
+    project's python beside someone else's mypy, which could not see the
+    project's type stubs and failed clean code.
+    Step 6 is what makes ``pipx install slopmop[all]`` work by itself. pipx
     links only slop-mop's own commands onto PATH, so flake8, vulture and radon
-    sit installed in its venv where steps 1-4 never look (#402). It comes last
+    sit installed in its venv where steps 1-5 never look (#402). It comes last
     so nothing that resolved before resolves differently now.
-    Steps 1-3 ensure the project's own tools are preferred, which matters
+    Steps 1-4 ensure the project's own tools are preferred, which matters
     for tools like pytest (plugins), bandit, or semgrep where version
     differences or missing plugins can affect results.
 
@@ -209,50 +270,9 @@ def find_tool(name: str, project_root: str) -> Optional[str]:
         Absolute path to the executable, or None if not found.
     """
 
-    def _is_usable_tool_path(path: Path) -> bool:
-        """Return True when path exists, is executable, and has a valid shebang.
-
-        Some stale virtualenv entrypoints are executable files whose shebang
-        points to a deleted interpreter ("bad interpreter"). Treat those as
-        unusable so we can fall back to a working binary on PATH.
-        """
-        if not path.exists() or not path.is_file() or not os.access(path, os.X_OK):
-            return False
-
-        try:
-            with path.open("rb") as f:
-                first_line = f.readline(256).strip()
-        except OSError:
-            return False
-
-        if not first_line.startswith(b"#!"):
-            return True
-
-        shebang = first_line[2:].decode("utf-8", errors="ignore").strip()
-        if not shebang:
-            return True
-
-        parts = shebang.split()
-        interpreter = parts[0]
-
-        # Handles shebangs like: #!/usr/bin/env python3
-        if interpreter.endswith("/env") and len(parts) > 1:
-            return shutil.which(parts[1]) is not None
-
-        if Path(interpreter).is_absolute():
-            return Path(interpreter).exists()
-
-        return shutil.which(interpreter) is not None
-
-    root = Path(project_root)
-    for venv_dir in ["venv", ".venv"]:
-        candidate = root / venv_dir / "bin" / name
-        if _is_usable_tool_path(candidate):
-            return str(candidate)
-        # Windows
-        candidate = root / venv_dir / "Scripts" / f"{name}.exe"
-        if _is_usable_tool_path(candidate):
-            return str(candidate)
+    project_tool = _find_in_project_venvs(name, Path(project_root))
+    if project_tool:
+        return project_tool
 
     # Check the currently activated venv (e.g. user ran `source venv/bin/activate`
     # but the venv lives outside project_root, or sm is invoked via pipx)

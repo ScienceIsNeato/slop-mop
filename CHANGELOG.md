@@ -15,6 +15,8 @@ at the code reported that the code was fine.
 `sm init` also got wrong which gates to switch off. Every new repo started
 with two off that apply, and running it again did not put that right.
 
+Commit gates could also skip git worktrees without a word.
+
 ### Behavior changes
 
 - **Asking for a disabled gate now exits 1** — `sm swab -g <gate>` on a gate
@@ -40,6 +42,12 @@ with two off that apply, and running it again did not put that right.
   applied before it had written that file. They were recorded as
   `enabled: false, disabled_by: init` in every newly initialized repo. Expect
   both to run after a fresh init (`gate-dodging` also needs a git repo).
+- **`sm gang press` makes commit gates run in git worktrees** — if your global
+  git hooks skip the repo's own hook there, the git wrapper now runs it before
+  `git commit`, and a failure stops the commit. Only slop-mop's own pre-commit
+  hook is run, so a repo where you never installed it is not affected. This
+  covers shells that load the wrapper, not GUI git clients. `sm upgrade`
+  refreshes the wrapper on a machine that already has it
 - **Re-running `sm init` turns on gates that apply now and did not before** —
   its output has always said so, but the old `enabled: false` won. Init a
   JavaScript project, add a `tsconfig.json`, re-run, and `type-blindness.js`
@@ -84,6 +92,14 @@ with two off that apply, and running it again did not put that right.
   `sm init`, which did not clear it. The advice is now a command that does.
   (#400)
 - **Repeating `-g` adds gates** — `-g a -g b` ran only `b`.
+- **The machine-wide hooks work in git worktrees** — they looked for the repo's
+  own hooks, and for an uncommitted `.sb_config.json`, where a worktree has
+  neither. To get the fix, run `sm commit-hooks install --global` again.
+  `sm commit-hooks install` run from a worktree also wrote the hook to a
+  folder git never reads, and `sm status` could not see the real one
+- **Worktrees use the project's own tools** — mypy, pyright and others came
+  from PATH instead of the main checkout's virtualenv, so clean code could
+  fail on type stubs that were installed
 - **Re-running `sm init` no longer claims your choice as its own** — a gate
   switched off by editing `.sb_config.json` was marked `disabled_by: init` on
   the next run, and so was one switched off with `sm config --disable`. `sm

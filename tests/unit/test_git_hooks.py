@@ -337,10 +337,6 @@ class TestGlobalHooks:
         script = _generate_hook_script("swab", global_install=True)
         # Delegates to the repo-local hook so other tools keep working...
         assert '"$_sm_local" "$@" || exit $?' in script
-        assert (
-            '_sm_local="$(git rev-parse --git-dir 2>/dev/null)/hooks/pre-commit"'
-            in script
-        )
         # ...and only runs slop-mop in onboarded repos (else exit 0).
         assert ".sb_config.json" in script and "tool.slopmop" in script
         assert _is_posix_sh(script)
@@ -362,18 +358,12 @@ class TestGlobalHooks:
         script = _generate_hook_script("swab", global_install=True)
         assert '! grep -q "# MANAGED BY SLOP-MOP" "$_sm_local"' in script
 
-    def test_global_worktree_delegation_uses_git_dir(self):
-        # The local hook path must use `git rev-parse --git-dir` so linked
-        # worktrees (where .git is a file, not a dir) resolve correctly.
-        script = _generate_hook_script("swab", global_install=True)
-        assert "$(git rev-parse --git-dir 2>/dev/null)/hooks/pre-commit" in script
-
     def test_passthrough_hook_delegates_and_is_valid_posix_sh(self):
         # Each passthrough hook should forward to the local hook and be POSIX sh.
         for hook_name in _GLOBAL_PASSTHROUGH_HOOKS:
             script = _generate_passthrough_hook(hook_name)
             assert "# MANAGED BY SLOP-MOP" in script
-            assert f"$(git rev-parse --git-dir 2>/dev/null)/hooks/{hook_name}" in script
+            assert f"/hooks/{hook_name}" in script
             assert 'exec "$_sm_local" "$@"' in script
             assert _is_posix_sh(script), f"sh -n failed for passthrough {hook_name}"
 

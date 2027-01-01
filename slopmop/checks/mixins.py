@@ -104,7 +104,7 @@ def has_project_venv(project_root: str | Path) -> bool:
     """
     root = Path(project_root)
     candidates = [root]
-    main_checkout = _main_worktree_root(root)
+    main_checkout = main_worktree_root(root)
     if main_checkout is not None:
         candidates.append(main_checkout)
 
@@ -124,12 +124,19 @@ def detect_venv_path(project_root: str) -> tuple[Optional[str], Optional[str]]:
     every consumer resolves the same environment (this used to live in
     type_checking.py as a private duplicate that could drift from
     ``has_project_venv``). Priority: project-local venvs in
-    ``VENV_DIR_NAMES`` order, then ``$VIRTUAL_ENV``. Returns
-    ``(None, None)`` when nothing is found.
+    ``VENV_DIR_NAMES`` order, then the main checkout's when this is a git
+    worktree, then ``$VIRTUAL_ENV``. Returns ``(None, None)`` when nothing is
+    found.
     """
     for venv_name in VENV_DIR_NAMES:
         if (Path(project_root) / venv_name).exists():
             return project_root, venv_name
+
+    main_checkout = main_worktree_root(Path(project_root))
+    if main_checkout is not None:
+        for venv_name in VENV_DIR_NAMES:
+            if (main_checkout / venv_name).exists():
+                return str(main_checkout), venv_name
 
     virtual_env = os.environ.get("VIRTUAL_ENV")
     if virtual_env and Path(virtual_env).exists():
@@ -225,7 +232,7 @@ def resolve_project_python(project_root: str | Path) -> tuple[str, str]:
     # virtual environment found" and returned in a millisecond, and a scour
     # that never ran a single test reported all_passed (#367). The worktree's
     # main checkout is the same project, so its venv is the right one.
-    main_checkout = _main_worktree_root(root)
+    main_checkout = main_worktree_root(root)
     if main_checkout is not None:
         for venv_dir in ("venv", ".venv"):
             python_path = _find_python_in_venv(main_checkout / venv_dir)
@@ -249,7 +256,7 @@ def resolve_project_python(project_root: str | Path) -> tuple[str, str]:
     return "python3", PYTHON_SOURCE_NOT_FOUND
 
 
-def _main_worktree_root(root: Path) -> Optional[Path]:
+def main_worktree_root(root: Path) -> Optional[Path]:
     """The main checkout backing *root*, when *root* is a linked worktree.
 
     ``git rev-parse --git-common-dir`` answers with the shared ``.git``

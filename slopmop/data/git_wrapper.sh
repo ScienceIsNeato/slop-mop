@@ -96,6 +96,45 @@ check_hook_env_bypasses() {
     fi
 }
 
+# In a linked worktree, run the repo's slop-mop pre-commit hook when git won't.
+#
+# Worktrees share the main checkout's hooks, and git finds them by itself. But
+# a machine-wide core.hooksPath replaces them, and scripts there that hand over
+# to the repo's own hook tend to look in the worktree's private git dir, which
+# has none. The commit then goes through with no gates and no message.
+#
+# Running the installed hook, rather than sm directly, gives the worktree the
+# same rules as the main checkout: nothing happens where no hook is installed.
+# Arguments: git's global options (-C <dir> and so on), to find the repo.
+run_worktree_gates() {
+    local top
+    top=$(command git "$@" rev-parse --show-toplevel 2>/dev/null) || return 0
+    [[ -f "$top/.git" ]] || return 0  # a directory in the main checkout
+
+    (
+        cd "$top" || exit 0
+        private=$(cd "$(command git rev-parse --git-dir 2>/dev/null)" && pwd -P) || exit 0
+        common=$(cd "$(command git rev-parse --git-common-dir 2>/dev/null)" && pwd -P) || exit 0
+        [[ "$private" != "$common" ]] || exit 0  # a submodule, not a worktree
+
+        hook="$common/hooks/pre-commit"
+        [[ -x "$hook" ]] || exit 0
+        grep -q "# MANAGED BY SLOP-MOP" "$hook" || exit 0
+
+        active="$(command git rev-parse --git-path hooks)/pre-commit"
+        [[ "$active" -ef "$hook" ]] && exit 0  # git will run it
+        # So will slop-mop's own machine-wide hook, unless it was installed
+        # before it learned about worktrees.
+        if grep -q "slop-mop global hook" "$active" 2>/dev/null \
+            && grep -q -- "--git-common-dir" "$active"; then
+            exit 0
+        fi
+
+        echo "[slop-mop] Your global git hooks skip this repo's gates in worktrees. Running them now." >&2
+        "$hook"
+    )
+}
+
 # Main wrapper logic
 main() {
     # Locate the subcommand: first argument that does not start with '-'.
@@ -103,18 +142,26 @@ main() {
     #   git --no-pager commit -n
     #   git -c key=val commit --no-verify
     local git_command=""
+    local first_option=""
+    local -a global_options=()
     local skip_next=false
     for arg in "$@"; do
+        if [[ -n "$git_command" ]]; then
+            first_option="$arg"
+            break
+        fi
         if $skip_next; then
             skip_next=false
+            global_options+=("$arg")
             continue
         fi
         case "$arg" in
-            -c|-C|-x)
+            -c|-C|-x|--git-dir|--work-tree|--namespace)
                 skip_next=true
+                global_options+=("$arg")
                 ;;
-            -*) ;;
-            *) git_command="$arg"; break ;;
+            -*) global_options+=("$arg") ;;
+            *) git_command="$arg" ;;
         esac
     done
 
@@ -176,6 +223,10 @@ main() {
                 ;;
         esac
     done
+
+    if [[ "$git_command" == "commit" && "$first_option" != "-h" && "$first_option" != "--help" ]]; then
+        run_worktree_gates "${global_options[@]}" || exit 1
+    fi
 
     # Execute the actual git command, passing all arguments through unchanged.
     command git "$@"
