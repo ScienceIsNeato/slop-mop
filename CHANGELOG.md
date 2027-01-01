@@ -12,6 +12,9 @@ Eleven barnacles, filed from using slop-mop on a repo that mixes Python with a
 plain JavaScript app. Most had one thing in common: a gate that had not looked
 at the code reported that the code was fine.
 
+`sm init` also got wrong which gates to switch off. Every new repo started
+with two off that apply, and running it again did not put that right.
+
 ### Behavior changes
 
 - **Asking for a disabled gate now exits 1** — `sm swab -g <gate>` on a gate
@@ -32,6 +35,23 @@ at the code reported that the code was fine.
   Your own `exclude_dirs` still wins, and a `node_modules` inside the folder
   stays out. `sm init` points out a skipped folder that holds committed
   source. (#393)
+- **New repos start with `silenced-gates` and `gate-dodging` on** — both apply
+  to any repo with a `.sb_config.json`, and `sm init` asked whether they
+  applied before it had written that file. They were recorded as
+  `enabled: false, disabled_by: init` in every newly initialized repo. Expect
+  both to run after a fresh init (`gate-dodging` also needs a git repo).
+- **Re-running `sm init` turns on gates that apply now and did not before** —
+  its output has always said so, but the old `enabled: false` won. Init a
+  JavaScript project, add a `tsconfig.json`, re-run, and `type-blindness.js`
+  stayed off. Init now revisits the gates it switched off itself, including
+  those whose tool was missing, and lists the ones it turns on. In a repo set
+  up by an earlier version, the first re-run also turns on the two gates above.
+  **Upgrade note:** a gate you switched off stays off if it is in
+  `disabled_gates`, is marked `disabled_by: user`, or has no marker. The
+  exception is a gate you switched off by editing the file before an earlier
+  re-run of init, which may have marked it `disabled_by: init` (next entry).
+  Check the list init prints, and use `sm config --disable <gate>` to keep one
+  off.
 
 ### Fixes
 
@@ -64,6 +84,11 @@ at the code reported that the code was fine.
   `sm init`, which did not clear it. The advice is now a command that does.
   (#400)
 - **Repeating `-g` adds gates** — `-g a -g b` ran only `b`.
+- **Re-running `sm init` no longer claims your choice as its own** — a gate
+  switched off by editing `.sb_config.json` was marked `disabled_by: init` on
+  the next run, and so was one switched off with `sm config --disable`. `sm
+  refit` then stopped asking about it. A disable with no marker now keeps
+  having none, and a gate in `disabled_gates` is marked as yours.
 
 ## 2.19.0
 
