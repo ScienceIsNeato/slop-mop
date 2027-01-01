@@ -175,4 +175,6 @@ class TestRerunKeepsAPersonsChoice:
 
         assert _run_init(js_repo)["overconfidence"]["enabled"] is False
         # Its gates still cannot run, so init must not claim to have started one.
-        assert TYPES not in capsys.readouterr().out
+        # Match the claim itself: without scc installed, init also names the
+        # gate as recommended, because it goes by tsconfig.json alone.
+        assert f"     • {TYPES}\n" not in capsys.readouterr().out
