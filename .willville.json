@@ -1,7 +1,7 @@
 {
   "agent": {
-    "status": "Making the checks run in git worktrees, and keeping them out of projects that never asked for them — PR #405 up",
-    "direction": "Get it merged, then cut 2.20.0 with this and the last two rounds of fixes",
-    "last_update": "2027-01-01T15:31:40Z"
+    "status": "Clearing out the bug backlog before 2.20.0 - all eight leftover bugs are fixed, getting the PR up",
+    "direction": "Get it merged, then cut 2.20.0 with only feature ideas left on the list",
+    "last_update": "2027-01-01T19:06:07Z"
   }
 }
