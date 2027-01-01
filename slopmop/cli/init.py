@@ -4,16 +4,17 @@ Handles interactive and non-interactive project setup.
 """
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, Iterator, List, Optional, cast
 
 from slopmop import __version__
 from slopmop.checks.base import SCOPE_EXCLUDED_DIRS
 from slopmop.cli.config import _as_dict, _deep_merge
 from slopmop.cli.detection import detect_project_type
-from slopmop.core.gate_config import GateRef
+from slopmop.core.gate_config import GateRef, is_gate_enabled
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -612,14 +613,17 @@ def _write_config(
     # Merge with existing config if present. Kept in scope so provenance
     # stamping below can honour markers the operator already owns.
     existing_config: Optional[Dict[str, Any]] = None
+    reopened: List[str] = []
     if config_file.exists():
         try:
             existing = cast(Dict[str, Any], json.loads(config_file.read_text()))
-            existing_config = existing
+            # A copy: the merge below shares and edits these nested dicts.
+            existing_config = copy.deepcopy(existing)
             backup_path = backup_config(config_file)
             if backup_path:
                 print(f"📦 Backed up existing config to: {backup_path}")
             existing_filtered = _strip_unknown_gates(existing)
+            reopened = _reopen_init_disables(existing_filtered)
             base_config = _deep_merge(base_config, existing_filtered)
         except json.JSONDecodeError:
             pass
@@ -634,8 +638,14 @@ def _write_config(
     # files, baselines, etc.) without centralizing per-gate file hunts here.
     _apply_gate_init_config(base_config, project_root)
 
-    # Re-apply disable passes after merge so stale enabled flags from prior
-    # config cannot override current applicability/tool detection.
+    # Some gates apply whenever there is a config file, and init is about to
+    # write one. Asked before it existed they said no, so every new repo started
+    # with silenced-gates and gate-dodging switched off.
+    if not config_file.exists():
+        config_file.write_text(json.dumps(base_config, indent=2) + "\n")
+
+    # Decide against the merged config, not the fresh template: whether a gate
+    # applies can depend on settings in it, such as a custom tsconfig path.
     _disable_checks_with_missing_tools(base_config, detected)
     _disable_non_applicable_by_applicability(base_config, project_root)
 
@@ -647,15 +657,66 @@ def _write_config(
 
     config_file.write_text(json.dumps(base_config, indent=2) + "\n")
     print(f"✅ Configuration saved to: {config_file}")
+    _print_turned_on([g for g in reopened if is_gate_enabled(base_config, g)])
     _print_next_steps(config)
 
 
 #: Marker written next to ``enabled: false`` recording who disabled a gate.
 #: ``"init"`` means slop-mop's own detection turned it off (no Python found,
 #: tool missing, gate not applicable). ``"user"`` means the operator asked for
-#: it. Consumers — notably ``sm refit`` — must only demand justification for
-#: the latter.
+#: it. No marker means nobody recorded who, which counts as a person. ``sm
+#: refit`` only demands justification for a person's choice, and a re-run of
+#: ``sm init`` only revisits its own.
 DISABLED_BY_KEY = "disabled_by"
+
+
+def _gate_configs(config: Dict[str, Any]) -> Iterator[tuple[str, Dict[str, Any]]]:
+    """Yield ``(full_name, gate_config)`` for each well-formed nested gate."""
+    for category, section_any in config.items():
+        section = _as_dict(section_any) or {}
+        for gate_name, gate_any in (_as_dict(section.get("gates")) or {}).items():
+            gate_cfg = _as_dict(gate_any)
+            if gate_cfg is not None:
+                yield f"{category}:{gate_name}", gate_cfg
+
+
+def _disabled_gate_names(config: Dict[str, Any]) -> set[str]:
+    """Return the gates a person listed under ``disabled_gates``."""
+    return {g for g in _as_list(config.get("disabled_gates")) if isinstance(g, str)}
+
+
+def _reopen_init_disables(existing: Dict[str, Any]) -> List[str]:
+    """Forget the disables init itself recorded, so this run decides afresh.
+
+    The merge lets the existing config win, so init's old ``enabled: false``
+    used to outlast the reason for it: a gate stayed off after its language or
+    tool arrived. Only the ``"init"`` marker qualifies. A gate with any other
+    marker, with none, or listed in ``disabled_gates`` was a person's choice.
+
+    Edits ``existing`` in place and returns the names of the reopened gates.
+    """
+    listed = _disabled_gate_names(existing)
+    reopened: List[str] = []
+    for full_name, gate_cfg in _gate_configs(existing):
+        if (
+            gate_cfg.get("enabled") is False
+            and gate_cfg.get(DISABLED_BY_KEY) == "init"
+            and full_name not in listed
+        ):
+            del gate_cfg["enabled"]
+            del gate_cfg[DISABLED_BY_KEY]
+            reopened.append(full_name)
+    return reopened
+
+
+def _print_turned_on(gates: List[str]) -> None:
+    """Name the gates this run switched on, and how to switch one back off."""
+    if not gates:
+        return
+    print(f"🔓 Turned on {len(gates)} gate(s) that now apply:")
+    for full_name in sorted(gates):
+        print(f"     • {full_name}")
+    print("   To keep one off: sm config --disable <gate>")
 
 
 def _stamp_auto_disabled_provenance(
@@ -665,56 +726,30 @@ def _stamp_auto_disabled_provenance(
 ) -> None:
     """Record whether init or the user disabled each disabled gate.
 
-    ``existing_config`` is the config already on disk. A gate the operator
-    turned off by hand (or via ``sm config --disable``) carries no entry in
-    ``disabled_gates``, so without consulting the previous file a re-run of
-    ``sm init`` would relabel their deliberate choice as the tool's own and
-    refit would silently stop asking about it. Prior ``"user"`` provenance
-    therefore wins over a fresh ``"init"`` stamp.
+    ``existing_config`` is the config already on disk. A re-run may revisit
+    any gate marked ``"init"``, so that marker must never land on a person's
+    choice. A gate that was already off without a marker keeps having none:
+    who switched it off is unknown, and unknown is treated as a person.
     """
-    user_disabled = {
-        name
-        for name in _as_list(user_config.get("disabled_gates", []))
-        if isinstance(name, str)
+    existing = existing_config or {}
+    user_disabled = _disabled_gate_names(user_config) | _disabled_gate_names(existing)
+    previously_off = {
+        full_name: gate_cfg.get(DISABLED_BY_KEY)
+        for full_name, gate_cfg in _gate_configs(existing)
+        if gate_cfg.get("enabled") is False
     }
 
-    def _previous_marker(category: str, gate: str) -> Optional[str]:
-        if not existing_config:
-            return None
-        section = _as_dict(existing_config.get(category))
-        if section is None:
-            return None
-        gates = _as_dict(section.get("gates"))
-        if gates is None:
-            return None
-        gate_cfg = _as_dict(gates.get(gate))
-        if gate_cfg is None:
-            return None
-        marker = gate_cfg.get(DISABLED_BY_KEY)
-        return marker if isinstance(marker, str) else None
-
-    for cat_key in base_config:
-        section = _as_dict(base_config.get(cat_key))
-        if section is None:
+    for full_name, gate_cfg in _gate_configs(base_config):
+        if gate_cfg.get("enabled") is not False:
+            gate_cfg.pop(DISABLED_BY_KEY, None)
             continue
-        gates = _as_dict(section.get("gates"))
-        if gates is None:
-            continue
-        for gate_name, gate_config in gates.items():
-            if not isinstance(gate_config, dict):
-                continue
-            gate_cfg = cast(Dict[str, Any], gate_config)
-            if gate_cfg.get("enabled") is not False:
-                gate_cfg.pop(DISABLED_BY_KEY, None)
-                continue
-            full_name = f"{cat_key}:{gate_name}"
-            if full_name in user_disabled:
-                gate_cfg[DISABLED_BY_KEY] = "user"
-                continue
-            # A hand-disabled gate stays user-owned across re-runs, otherwise
-            # init would quietly adopt the operator's decision as its own.
-            previous = _previous_marker(cat_key, gate_name)
-            gate_cfg[DISABLED_BY_KEY] = "user" if previous == "user" else "init"
+        marker = previously_off.get(full_name, "init")
+        if full_name in user_disabled:
+            marker = "user"
+        if marker is None:
+            gate_cfg.pop(DISABLED_BY_KEY, None)
+        else:
+            gate_cfg[DISABLED_BY_KEY] = marker
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -795,7 +830,6 @@ def cmd_init(args: argparse.Namespace) -> int:
     _apply_user_config(base_config, config)
     _disable_checks_with_missing_tools(base_config, detected)
     _set_bogus_tests_defaults(base_config, detected)
-    _disable_non_applicable_by_applicability(base_config, project_root)
 
     _write_config(config_file, project_root, base_config, detected, config)
 

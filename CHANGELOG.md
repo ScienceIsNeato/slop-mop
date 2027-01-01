@@ -6,6 +6,39 @@ body, so **a release cannot be published without a matching section here.**
 
 Format: one `## X.Y.Z` section per release, newest first.
 
+## 2.20.0
+
+`sm init` decides which gates to switch off. It got that wrong in every new
+repo, and running it again did not put it right.
+
+### Behavior changes
+
+- **New repos start with `silenced-gates` and `gate-dodging` on** — both apply
+  to any repo with a `.sb_config.json`, and `sm init` asked whether they
+  applied before it had written that file. They were recorded as
+  `enabled: false, disabled_by: init` in every newly initialized repo. Expect
+  both to run after a fresh init (`gate-dodging` also needs a git repo).
+- **Re-running `sm init` turns on gates that apply now and did not before** —
+  its output has always said so, but the old `enabled: false` won. Init a
+  JavaScript project, add a `tsconfig.json`, re-run, and `type-blindness.js`
+  stayed off. Init now revisits the gates it switched off itself, including
+  those whose tool was missing, and lists the ones it turns on. In a repo set
+  up by an earlier version, the first re-run also turns on the two gates above.
+  **Upgrade note:** a gate you switched off stays off if it is in
+  `disabled_gates`, is marked `disabled_by: user`, or has no marker. The
+  exception is a gate you switched off by editing the file before an earlier
+  re-run of init, which may have marked it `disabled_by: init` (next entry).
+  Check the list init prints, and use `sm config --disable <gate>` to keep one
+  off.
+
+### Fixes
+
+- **Re-running `sm init` no longer claims your choice as its own** — a gate
+  switched off by editing `.sb_config.json` was marked `disabled_by: init` on
+  the next run, and so was one switched off with `sm config --disable`. `sm
+  refit` then stopped asking about it. A disable with no marker now keeps
+  having none, and a gate in `disabled_gates` is marked as yours.
+
 ## 2.19.0
 
 The weekly code-scanning run had been red since October 19 — six consecutive
