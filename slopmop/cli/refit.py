@@ -6,8 +6,8 @@ loop:
   persists a one-gate-at-a-time plan.
 - `sm refit --iterate` resumes that plan, rerunning the current gate,
   auto-committing when it passes, and stopping on the first blocker.
-- `sm refit --finish` checks the plan against scour results and transitions
-  the repo from remediation to maintenance mode.
+- `sm refit --finish` runs a full scour once the plan is complete, then
+  transitions the repo from remediation to maintenance mode.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, cast
 
 from slopmop.baseline import generate_baseline_snapshot_from_artifact
 from slopmop.checks import ensure_checks_registered
@@ -50,6 +50,9 @@ from slopmop.utils.proc import (
 )
 from slopmop.workflow.state_machine import RepoPhase
 from slopmop.workflow.state_store import read_phase
+
+if TYPE_CHECKING:
+    from slopmop.cli._refit_formatting import FormattingCommit
 
 _REFIT_DIR = ".slopmop/refit"
 _PLAN_FILE = "plan.json"
@@ -529,7 +532,46 @@ def _failed_results_from_scour_artifact(
     return failures
 
 
-def _build_plan(project_root: Path, scour_artifact_path: Path) -> Dict[str, Any]:
+def _unchecked_gates_from_scour_artifact(artifact: Dict[str, Any]) -> List[str]:
+    """Gates the scour skipped because one they depend on had failed."""
+    data = artifact.get("data")
+    names = (
+        cast(Dict[str, Any], data).get("unchecked_gates")
+        if isinstance(data, dict)
+        else None
+    )
+    return [str(n) for n in cast(List[Any], names)] if isinstance(names, list) else []
+
+
+def _unchecked_after_dependencies(
+    ordered: List[BaseCheck], unchecked: Set[str]
+) -> List[BaseCheck]:
+    """Move each unchecked gate behind the planned gates it depends on.
+
+    Everything else keeps its remediation order. An unchecked gate that came up
+    first would only report the gate that blocks it.
+    """
+    waiting = list(ordered)
+    result: List[BaseCheck] = []
+    while waiting:
+        left = {check.full_name for check in waiting}
+        ready = next(
+            (
+                check
+                for check in waiting
+                if check.full_name not in unchecked or not left & set(check.depends_on)
+            ),
+            waiting[0],
+        )
+        waiting.remove(ready)
+        result.append(ready)
+    return result
+
+
+def _plan_items(
+    project_root: Path, scour_artifact_path: Path, first_id: int = 1
+) -> List[Dict[str, Any]]:
+    """One plan item per gate the scour failed, or could not get to."""
     config = _load_config(project_root)
     ensure_checks_registered()
     register_custom_gates(config)
@@ -548,9 +590,22 @@ def _build_plan(project_root: Path, scour_artifact_path: Path) -> Dict[str, Any]
         checks.append(check)
         result_by_name[name] = result
 
-    ordered_checks = registry.sort_checks_for_remediation(checks)
+    unchecked: Set[str] = set()
+    for name in _unchecked_gates_from_scour_artifact(artifact):
+        check = registry.get_check(name, config)
+        if check is None or name in result_by_name:
+            continue
+        checks.append(check)
+        unchecked.add(name)
+        result_by_name[name] = {
+            "output": "Not checked yet: a gate it depends on failed."
+        }
+
+    ordered_checks = _unchecked_after_dependencies(
+        registry.sort_checks_for_remediation(checks), unchecked
+    )
     items: List[Dict[str, Any]] = []
-    for index, check in enumerate(ordered_checks, start=1):
+    for index, check in enumerate(ordered_checks, start=first_id):
         result = result_by_name.get(check.full_name, {})
         items.append(
             {
@@ -576,7 +631,11 @@ def _build_plan(project_root: Path, scour_artifact_path: Path) -> Dict[str, Any]
                 "commit_sha": None,
             }
         )
+    return items
 
+
+def _build_plan(project_root: Path, scour_artifact_path: Path) -> Dict[str, Any]:
+    items = _plan_items(project_root, scour_artifact_path)
     branch = _current_branch(project_root)
     head = _current_head(project_root)
     return {
@@ -1026,6 +1085,7 @@ def _run_start_precheck_stage(
 def _generate_plan_from_trustworthy_scour(
     args: argparse.Namespace,
     project_root: Path,
+    formatting: "FormattingCommit",
 ) -> int:
     artifact_path = _initial_scour_path(project_root)
     exit_code = _run_scour(project_root, artifact_path)
@@ -1063,6 +1123,7 @@ def _generate_plan_from_trustworthy_scour(
         project_root, artifact_path
     )
     plan = _build_plan(project_root, artifact_path)
+    plan["formatting_commit"] = formatting.as_dict()
     _save_plan(project_root, plan)
     protocol = _snapshot_protocol(
         plan,
@@ -1073,6 +1134,7 @@ def _generate_plan_from_trustworthy_scour(
             "initial_scour_artifact": str(artifact_path),
             "baseline_snapshot": str(baseline_path),
             "item_count": len(cast(List[Dict[str, Any]], plan.get("items", []))),
+            "formatting_commit": formatting.as_dict(),
         },
     )
     _emit_protocol(args, project_root, protocol, _plan_generated_lines(plan))
@@ -1081,7 +1143,7 @@ def _generate_plan_from_trustworthy_scour(
 
 def _run_formatting_quarantine_commit(
     args: argparse.Namespace, project_root: Path
-) -> bool:
+) -> Optional["FormattingCommit"]:
     """Run all auto-fixable formatters and commit any changes as a dedicated
     formatting-only commit before the initial scour.
 
@@ -1102,9 +1164,10 @@ def _cmd_refit_start(args: argparse.Namespace) -> int:
     precheck = _run_start_precheck_stage(args, project_root)
     if precheck is None:
         return 1
-    if not _run_formatting_quarantine_commit(args, project_root):
+    formatting = _run_formatting_quarantine_commit(args, project_root)
+    if formatting is None:
         return 1
-    return _generate_plan_from_trustworthy_scour(args, project_root)
+    return _generate_plan_from_trustworthy_scour(args, project_root, formatting)
 
 
 def _cmd_refit_iterate(args: argparse.Namespace) -> int:
@@ -1114,83 +1177,9 @@ def _cmd_refit_iterate(args: argparse.Namespace) -> int:
 
 
 def _cmd_refit_finish(args: argparse.Namespace) -> int:
-    project_root = _project_root(args)
-    if not _ensure_remediation_phase(project_root):
-        _emit_standalone_protocol(
-            args,
-            project_root,
-            event="blocked_on_phase",
-            status="already_maintenance",
-            next_action=_MAINTENANCE_NEXT_ACTION,
-            human_lines=[
-                "This repo is already in maintenance mode. Nothing to finish."
-            ],
-        )
-        return 0
+    from slopmop.cli._refit_finish import cmd_refit_finish
 
-    plan = _load_continue_plan(args, project_root)
-    if plan is None:
-        return 1
-
-    items = cast(List[Dict[str, Any]], plan.get("items", []))
-    done = {"completed", "completed_no_changes"}
-    pending = [i for i in items if i.get("status") not in done]
-    skipped = [i for i in pending if i.get("status") == "skipped"]
-    unresolved = [i for i in pending if i.get("status") != "skipped"]
-    if pending:
-        lines = [f"Cannot finish: {len(pending)} gate(s) not completed."]
-        if unresolved:
-            lines.append(
-                f"  {len(unresolved)} unresolved. Next: {unresolved[0].get('gate', '?')}. "
-                "Run `sm refit --iterate`."
-            )
-        if skipped:
-            lines.append(
-                f"  {len(skipped)} skipped. Either resolve them or disable the "
-                "checks in .sb_config.json:"
-            )
-            for item in skipped:
-                reason = item.get("skip_reason", "")
-                lines.append(f"    - {item.get('gate')}  ({reason})")
-        _emit_standalone_protocol(
-            args,
-            project_root,
-            event="finish_blocked_incomplete",
-            status="finish_blocked_incomplete",
-            next_action=(
-                "Run `sm refit --iterate` for unresolved gates; disable skipped "
-                "gates in .sb_config.json if permanently out of scope."
-            ),
-            human_lines=lines,
-            details={
-                "pending_count": len(pending),
-                "skipped_count": len(skipped),
-                "unresolved_count": len(unresolved),
-                "skipped_gates": [i.get("gate") for i in skipped],
-            },
-            exit_code=1,
-        )
-        return 1
-
-    from slopmop.workflow.state_store import record_baseline
-
-    record_baseline(project_root)
-    from slopmop.cli.hooks import restore_slopmop_hook
-
-    restore_slopmop_hook(project_root, json_mode=getattr(args, "json_output", False))
-    _emit_standalone_protocol(
-        args,
-        project_root,
-        event="refit_completed",
-        status="maintenance",
-        next_action=_POST_REFIT_NEXT_ACTION,
-        human_lines=[
-            "All remediation gates passed.",
-            "Repo transitioned from remediation to maintenance mode.",
-            _POST_REFIT_NEXT_ACTION,
-        ],
-    )
-    return 0
+    return cmd_refit_finish(args, _project_root(args))
 
 
 def _cmd_refit_skip(args: argparse.Namespace) -> int:

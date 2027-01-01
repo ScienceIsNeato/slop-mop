@@ -28,6 +28,13 @@
         "type": "string"
       }
     },
+    "unchecked_gates": {
+      "description": "Names of gates skipped because a gate they depend on failed. Their own verdict is unknown. Present only when there are any.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "results": {
       "description": "Actionable results only (failed, warned, errored) in remediation-fix order. Passing gates appear in passed_gates instead.",
       "type": "array",

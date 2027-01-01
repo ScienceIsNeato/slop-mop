@@ -159,7 +159,7 @@ Refit is a nearly necessary first step for any repository adopting slop-mop. It 
 
 - `sm refit --start` runs a full scour, captures the failing gates, and persists a one-gate-at-a-time remediation plan.
 - `sm refit --iterate` resumes that plan: reruns the current gate, auto-commits when it passes, and stops on the first blocker.
-- `sm refit --finish` checks the remediation plan against the current scour results and transitions the repo from remediation to maintenance mode.
+- `sm refit --finish` runs a full scour once the plan is complete. If it passes, the repo moves from remediation to maintenance mode. Gates that fail are added to the plan: go back to `sm refit --iterate`.
 - Let `refit` own the structured remediation commits; do not improvise commit sequencing during remediation.
 - When another agent or wrapper is driving the loop, prefer `sm refit --json` or `--output-file` and consume `.slopmop/refit/protocol.json` instead of parsing prose.
 

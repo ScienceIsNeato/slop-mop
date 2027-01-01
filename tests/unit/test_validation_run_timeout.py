@@ -17,6 +17,7 @@ from slopmop.checks.timeouts import SLOW_TOOL_TIMEOUT, VALIDATION_RUN_TIMEOUT
 from slopmop.cli import _refit_iteration, _refit_precheck, audit
 from slopmop.cli import buff as buff_mod
 from slopmop.cli import refit as refit_mod
+from slopmop.cli._refit_formatting import FormattingCommit
 from slopmop.core.result import CheckStatus
 from slopmop.subprocess.runner import SubprocessRunner
 from slopmop.utils import proc
@@ -70,7 +71,10 @@ def test_a_real_overrun_returns_the_sentinel(monkeypatch):
 def test_refit_start_explains_the_timeout_and_writes_no_plan(tmp_path, capsys):
     args = argparse.Namespace(json_output=False, output_file=None)
     with patch.object(refit_mod, "_run_scour", return_value=proc.RUN_TIMED_OUT):
-        assert refit_mod._generate_plan_from_trustworthy_scour(args, tmp_path) == 1
+        status = refit_mod._generate_plan_from_trustworthy_scour(
+            args, tmp_path, FormattingCommit()
+        )
+    assert status == 1
     out = capsys.readouterr().out
     assert "stopped after 60 minutes" in out
     assert "sm scour --no-auto-fix" in out

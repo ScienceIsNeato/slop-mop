@@ -13,6 +13,9 @@ from slopmop.utils.proc import bounded_run
 SB_HOOK_MARKER = "# MANAGED BY SLOP-MOP"
 SB_HOOK_END_MARKER = "# END SLOP-MOP HOOK"
 
+#: Suffix appended to the hook filename while a refit is in progress.
+HOOK_PARK_SUFFIX = ".refit-parked"
+
 
 def _global_hooks_dir() -> Path:
     """Machine-wide hooks dir wired in via ``git config --global core.hooksPath``."""
@@ -41,6 +44,17 @@ def _global_preamble(hook_name: str, *, capture_stdin: bool) -> str:
         if capture_stdin
         else '"$_sm_local" "$@" || exit $?'
     )
+    # A refit commits while gates still fail, so its repo's own hook is parked.
+    # This one serves every repo and stays put; it stands down in that repo.
+    stand_down = (
+        f"""# `sm refit` is under way here, and restores the gates when it finishes.
+if [ -e "$_sm_common/hooks/pre-commit{HOOK_PARK_SUFFIX}" ]; then
+    exit 0
+fi
+"""
+        if hook_name == "pre-commit"
+        else ""
+    )
     return f"""# --- slop-mop global hook (installed via core.hooksPath) ---
 _sm_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 {grab_stdin}# Run the repo's own {hook_name} too — a global hooksPath shadows
@@ -51,7 +65,7 @@ _sm_local="$_sm_common/hooks/{hook_name}"
 if [ -x "$_sm_local" ] && ! grep -q "{SB_HOOK_MARKER}" "$_sm_local" 2>/dev/null; then
     {delegate_run}
 fi
-# Only act in onboarded repos so every other repo is left alone. A worktree
+{stand_down}# Only act in onboarded repos so every other repo is left alone. A worktree
 # lacks uncommitted config, so look in its main checkout as well.
 _sm_has_config() {{
     [ -f "$1/.sb_config.json" ] \\
@@ -740,8 +754,42 @@ def cmd_commit_hooks(args: argparse.Namespace) -> int:
 # sm refit --start / --finish can manage it without any --no-verify bypass.
 # ---------------------------------------------------------------------------
 
-#: Suffix appended to the hook filename while a refit is in progress.
-HOOK_PARK_SUFFIX = ".refit-parked"
+_PARK_PLACEHOLDER = (
+    "`sm refit` is under way. There was no repo hook to park, so this file only\n"
+    "tells slop-mop's machine-wide hook to stand down. `sm refit --finish` "
+    "removes it.\n"
+)
+
+
+def _machine_wide_hook() -> Optional[Path]:
+    """slop-mop's global pre-commit hook, when git is set to use it."""
+    active = bounded_run(
+        ["git", "config", "--global", "--get", "core.hooksPath"],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    hook = _global_hooks_dir() / "pre-commit"
+    return hook if active == str(hook.parent) and hook.exists() else None
+
+
+def _park_for_machine_wide_hook(parked: Path, json_mode: bool) -> None:
+    """Tell the machine-wide hook, if there is one, to stand down here (#299)."""
+    machine_wide = _machine_wide_hook()
+    if machine_wide is None:
+        return
+    if not parked.exists():
+        parked.parent.mkdir(parents=True, exist_ok=True)
+        parked.write_text(_PARK_PLACEHOLDER, encoding="utf-8")
+    if json_mode:
+        return
+    if HOOK_PARK_SUFFIX in machine_wide.read_text(encoding="utf-8", errors="replace"):
+        print("ℹ️  Machine-wide commit hook is standing down in this repo for refit.")
+    else:
+        print(
+            "⚠️  The machine-wide commit hook is from an older slop-mop and will "
+            "still run during refit.\n"
+            "   Update it: sm commit-hooks install --global"
+        )
 
 
 def _pre_commit_hook_path(project_root: Path) -> Optional[Path]:
@@ -759,7 +807,10 @@ def _parked_hook_path(project_root: Path) -> Optional[Path]:
 
 
 def park_slopmop_hook(project_root: Path, json_mode: bool = False) -> None:
-    """Move the slop-mop pre-commit hook aside for the duration of a refit.
+    """Keep slop-mop's commit gates from running for the duration of a refit.
+
+    The repo's own hook is moved aside. The machine-wide hook serves other
+    repos too, so it stays and is told to stand down in this one.
 
     Only acts on hooks installed by slop-mop (identified by ``SB_HOOK_MARKER``).
     Third-party hooks are left in place — they're not ours to manage and the
@@ -767,6 +818,18 @@ def park_slopmop_hook(project_root: Path, json_mode: bool = False) -> None:
 
     After ``sm refit --finish``, call ``restore_slopmop_hook`` to put it back.
     """
+    parked = _parked_hook_path(project_root)
+    if parked is None:
+        return
+    _park_repo_hook(project_root, parked, json_mode)
+    try:
+        _park_for_machine_wide_hook(parked, json_mode)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if not json_mode:
+            print(f"⚠️  Could not stand down the machine-wide hook: {exc}")
+
+
+def _park_repo_hook(project_root: Path, parked: Path, json_mode: bool) -> None:
     hook = _pre_commit_hook_path(project_root)
     if not hook or not hook.exists():
         return
@@ -777,9 +840,6 @@ def park_slopmop_hook(project_root: Path, json_mode: bool = False) -> None:
     if SB_HOOK_MARKER not in content:
         return  # not ours — leave it alone
 
-    parked = _parked_hook_path(project_root)
-    if parked is None:
-        return
     try:
         hook.rename(parked)
         if not json_mode:
@@ -803,6 +863,12 @@ def restore_slopmop_hook(project_root: Path, json_mode: bool = False) -> None:
     hook = _pre_commit_hook_path(project_root)
     if hook is None:
         return
+    try:
+        if parked.read_text(encoding="utf-8", errors="replace") == _PARK_PLACEHOLDER:
+            parked.unlink()
+            return
+    except OSError:
+        pass  # Handled as a hook that could not be restored.
     if hook.exists():
         # Something else installed a hook while refit was running.  Don't
         # clobber it; leave the parked backup and warn the user.

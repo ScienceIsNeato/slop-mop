@@ -12,6 +12,7 @@ import pytest
 
 from slopmop.checks.base import RemediationChurn
 from slopmop.cli import refit as refit_mod
+from slopmop.cli._refit_formatting import FormattingCommit
 from slopmop.doctor.base import DoctorResult, DoctorStatus
 
 
@@ -814,7 +815,7 @@ class TestRunFormattingQuarantineCommit:
     def test_skips_when_no_formatter_applicable(
         self, monkeypatch, capsys, tmp_path: Path
     ) -> None:
-        """Returns True and prints informational message when no formatters apply."""
+        """Reports an empty commit and prints informational message when no formatters apply."""
         monkeypatch.setattr(
             "slopmop.checks.python.lint_format.PythonLintFormatCheck.is_applicable",
             lambda self, root: False,
@@ -826,14 +827,14 @@ class TestRunFormattingQuarantineCommit:
 
         result = refit_mod._run_formatting_quarantine_commit(self._args(), tmp_path)
 
-        assert result is True
+        assert result == FormattingCommit()
         out = capsys.readouterr().out
         assert "No formatter-applicable language" in out
 
     def test_no_commit_when_already_formatted(
         self, monkeypatch, capsys, tmp_path: Path
     ) -> None:
-        """Returns True without committing when formatters produce no changes."""
+        """Reports an empty commit when formatters produce no changes."""
         from slopmop.cli import _refit_formatting as fmt_mod
 
         mock_check = Mock()
@@ -852,7 +853,7 @@ class TestRunFormattingQuarantineCommit:
 
         result = refit_mod._run_formatting_quarantine_commit(self._args(), tmp_path)
 
-        assert result is True
+        assert result == FormattingCommit()
         assert git_calls == [], "No git commands should run when nothing changed"
         out = capsys.readouterr().out
         assert "already fully formatted" in out
@@ -888,16 +889,18 @@ class TestRunFormattingQuarantineCommit:
 
         result = refit_mod._run_formatting_quarantine_commit(self._args(), tmp_path)
 
-        assert result is True
+        assert result == FormattingCommit(
+            commit_sha="abc12345def", files=("src/foo.py",)
+        )
         assert ("add", "--", "src/foo.py") in git_calls
         assert any(a[0] == "commit" for a in git_calls)
         out = capsys.readouterr().out
         assert "abc12345" in out
 
-    def test_returns_false_when_git_add_fails(
+    def test_returns_none_when_git_add_fails(
         self, monkeypatch, capsys, tmp_path: Path
     ) -> None:
-        """Returns False and emits protocol when `git add` fails."""
+        """Returns None and emits protocol when `git add` fails."""
         from slopmop.cli import _refit_formatting as fmt_mod
 
         mock_check = Mock()
@@ -921,14 +924,14 @@ class TestRunFormattingQuarantineCommit:
 
         result = refit_mod._run_formatting_quarantine_commit(self._args(), tmp_path)
 
-        assert result is False
+        assert result is None
         out = capsys.readouterr().out
         assert "Failed to stage formatting changes" in out
 
-    def test_returns_false_when_git_commit_fails(
+    def test_returns_none_when_git_commit_fails(
         self, monkeypatch, capsys, tmp_path: Path
     ) -> None:
-        """Returns False and emits protocol when `git commit` fails."""
+        """Returns None and emits protocol when `git commit` fails."""
         from slopmop.cli import _refit_formatting as fmt_mod
 
         mock_check = Mock()
@@ -952,7 +955,7 @@ class TestRunFormattingQuarantineCommit:
 
         result = refit_mod._run_formatting_quarantine_commit(self._args(), tmp_path)
 
-        assert result is False
+        assert result is None
         out = capsys.readouterr().out
         assert "Failed to commit formatting changes" in out
 

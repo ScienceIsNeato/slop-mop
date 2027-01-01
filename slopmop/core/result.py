@@ -596,6 +596,14 @@ class ExecutionSummary:
         out: Dict[str, object] = {"summary": summary}
         if passed_names:
             out["passed_gates"] = passed_names
+        # Their verdict is unknown, which the count of skipped gates hides.
+        unchecked = [
+            r.name
+            for r in self.results
+            if r.skip_reason is SkipReason.FAILED_DEPENDENCY
+        ]
+        if unchecked:
+            out["unchecked_gates"] = unchecked
         if actionable:
             out["results"] = actionable
         return out
