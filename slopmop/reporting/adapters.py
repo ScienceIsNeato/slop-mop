@@ -135,7 +135,7 @@ class JsonAdapter:
                     reason="After fixing, rerun to confirm the fix",
                 )
             )
-        elif report.next_step:
+        elif report.next_step and not report.commit_blocked:
             steps.append(NextStep(action="advance", reason=report.next_step))
         return steps
 
@@ -147,6 +147,14 @@ class JsonAdapter:
         skips), not gate findings — kept orthogonal to ``results``.
         """
         diagnostics: List[Diagnostic] = []
+        if report.commit_blocked:
+            diagnostics.append(
+                Diagnostic(
+                    code="commit_blocked",
+                    level="error",
+                    message=f"{report.commit_blocked}. Stage them, then commit again.",
+                )
+            )
         budget_skips = report.summary.skip_reason_summary().get("time", 0)
         if budget_skips > 0:
             diagnostics.append(
@@ -241,7 +249,9 @@ class PorcelainAdapter:
         if report.verify_command and len(report.actionable) > 1:
             lines.append(f"first: {report.verify_command}")
 
-        if report.next_step and not report.failed and not report.errored:
+        if report.commit_blocked:
+            lines.append(f"commit stopped: {report.commit_blocked}")
+        elif report.next_step and not report.failed and not report.errored:
             lines.append(f"next: {report.next_step}")
 
         cache = report.cache_metadata()
@@ -327,6 +337,11 @@ class ConsoleAdapter:
     def _render_no_verdict(self) -> None:
         """No verdict on what was asked is not a clean one, so skip that banner."""
         r = self.report
+        if r.commit_blocked:
+            print("⛔ COMMIT STOPPED · the checks pass, but repairs are not staged")
+            print(f"   {r.commit_blocked}")
+            print("═" * 60)
+            return
         if r.nothing_ran:
             print("⏭️  NOTHING RAN · no gate was checked, so this is not a pass")
         else:

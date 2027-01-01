@@ -515,7 +515,8 @@ def _run_validation_locked(
             # individually via on_check_complete() too caused
             # double-reported failures (token sink #1).
 
-        repairs_committed = repairs is None or repairs.settle()
+        if repairs is not None:
+            repairs.settle()
 
         # ── Unified output pipeline ─────────────────────────────────
         # RunReport derives everything any adapter needs — once, here.
@@ -556,6 +557,7 @@ def _run_validation_locked(
             requested_gates=gates if level_name is None else None,
         )
         report.baseline_filter = baseline_metadata
+        report.commit_blocked = repairs.blocked_reason if repairs else None
 
         sarif_requested = getattr(args, "sarif_output", False)
         output_file = getattr(args, "output_file", None)
@@ -593,7 +595,7 @@ def _run_validation_locked(
                 # SARIF went to a file — human output continues below.
             else:
                 print(payload)
-                return 0 if report.succeeded and repairs_committed else 1
+                return 0 if report.succeeded else 1
 
         if json_mode:
             output = JsonAdapter.render(report)
@@ -610,7 +612,7 @@ def _run_validation_locked(
         else:
             ConsoleAdapter(report).render()
 
-        return 0 if report.succeeded and repairs_committed else 1
+        return 0 if report.succeeded else 1
     finally:
         # Ensure display is stopped on any exit
         if dynamic_display:

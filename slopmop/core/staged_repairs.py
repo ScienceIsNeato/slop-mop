@@ -58,8 +58,9 @@ class StagedRepairs:
         self._lock = threading.Lock()
         self._added: Set[str] = set()
         self._error: Optional[Exception] = None
+        #: Why the commit must not go ahead, once ``settle`` has said so.
+        self.blocked_reason: Optional[str] = None
         self._staged = self._paths("diff", "--cached", "--diff-filter=d")
-        self._unstaged = self._paths("diff")
         # ``git commit <path>`` commits from a throwaway index named like this.
         index = Path(os.environ.get("GIT_INDEX_FILE", "")).name
         self._throwaway_index = index.startswith("next-index-")
@@ -100,31 +101,45 @@ class StagedRepairs:
         """Note which staged files change while a gate's auto-fix runs.
 
         Comparing around each fix, rather than around the whole run, keeps an
-        edit made elsewhere in the meantime from being taken for a repair.
+        edit made elsewhere in the meantime from being taken for a repair, or
+        staged along with one. Fixes take turns, so that none sees another's
+        half-finished work as such an edit.
         """
-        before = {path: _digest(self._top / path) for path in self._staged}
-        try:
-            yield
-        finally:
-            changed = {
-                path
-                for path, digest in before.items()
-                if digest is not None and _digest(self._top / path) != digest
-            }
-            if changed:
-                with self._lock:
-                    self._stage(changed)
+        with self._lock:
+            unstaged = self._unstaged_now()
+            before = {path: _digest(self._top / path) for path in self._staged}
+            try:
+                yield
+            finally:
+                changed = {
+                    path
+                    for path, digest in before.items()
+                    if digest is not None and _digest(self._top / path) != digest
+                }
+                if changed:
+                    self._stage(changed, unstaged)
 
-    def _stage(self, repaired: Set[str]) -> None:
-        unsafe = repaired if self._throwaway_index else repaired & self._unstaged
+    def _unstaged_now(self) -> Set[str]:
+        """Files whose working copy differs from what is staged."""
+        try:
+            return self._paths("diff")
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._error = exc
+            return set(self._staged)  # Unknown, so none is safe to stage.
+
+    def _stage(self, repaired: Set[str], unstaged: Set[str]) -> None:
+        unsafe = repaired if self._throwaway_index else repaired & unstaged
         safe = sorted(repaired - unsafe)
         try:
+            # All of them first: if staging fails, the next attempt finds the
+            # working copy repaired and has only this to go by.
+            pending = {**self._pending(), **self._staged_blobs(repaired)}
+            self._remember(pending)
             if safe:
                 # -u touches only files git already tracks.
                 self._git("add", "-u", "--", *(f":(top,literal){p}" for p in safe))
                 self._added.update(safe)
-            if unsafe:
-                self._remember({**self._pending(), **self._staged_blobs(unsafe)})
+                self._remember({p: b for p, b in pending.items() if p not in safe})
         except (OSError, subprocess.SubprocessError) as exc:
             self._error = exc
 
@@ -139,12 +154,18 @@ class StagedRepairs:
             self._error = exc
             pending = {}
         if self._error is not None:
-            _say(f"❌ slop-mop repaired files but could not stage them: {self._error}")
+            self.blocked_reason = (
+                f"slop-mop repaired files but could not stage them: {self._error}"
+            )
+            _say(f"❌ {self.blocked_reason}")
             return False
         if pending:
+            self.blocked_reason = (
+                "slop-mop repaired files it cannot stage for you: "
+                f"{_listing(pending)}"
+            )
             _say(
-                "❌ Commit stopped: slop-mop repaired files it cannot stage for "
-                f"you: {_listing(pending)}\n"
+                f"❌ Commit stopped: {self.blocked_reason}\n"
                 "   They have other changes you did not stage, or the commit "
                 "names its files.\n"
                 "   Stage what you want with `git add` (or `git add -p`), then "

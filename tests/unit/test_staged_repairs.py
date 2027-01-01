@@ -7,6 +7,7 @@ gives a hook.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -187,3 +188,77 @@ def test_a_deleted_file_is_not_offered_to_gates(commit_repo: Path) -> None:
     assert "kept.py" in (git_project_files(str(commit_repo), {".py"}) or [])
     (commit_repo / "kept.py").unlink()
     assert git_project_files(str(commit_repo), {".py"}) == []
+
+
+def _tracker(repo: Path, monkeypatch: pytest.MonkeyPatch) -> StagedRepairs:
+    monkeypatch.setenv(COMMIT_HOOK_ENV, "1")
+    tracker = StagedRepairs.for_this_commit(repo)
+    assert tracker is not None
+    return tracker
+
+
+def test_a_repair_that_was_not_staged_still_stops_the_next_attempt(
+    commit_repo: Path, git: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By then the working copy is repaired, so nothing looks wrong with it."""
+    (commit_repo / "kept.py").write_text(UGLY)
+    git("add", "kept.py")
+    tracker = _tracker(commit_repo, monkeypatch)
+    lock = commit_repo / ".git" / "index.lock"
+    with tracker.watch():
+        (commit_repo / "kept.py").write_text(TIDY + "# fixed\n")
+        lock.touch()
+    assert tracker.settle() is False
+    lock.unlink()
+
+    retry = _tracker(commit_repo, monkeypatch)
+    assert retry.settle() is False
+    assert "kept.py" in str(retry.blocked_reason)
+    git("add", "kept.py")
+    assert _tracker(commit_repo, monkeypatch).settle() is True
+
+
+def test_an_edit_made_during_the_hook_is_not_staged_with_a_repair(
+    commit_repo: Path, git: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (commit_repo / "kept.py").write_text(UGLY)
+    git("add", "kept.py")
+    tracker = _tracker(commit_repo, monkeypatch)
+    (commit_repo / "kept.py").write_text(UGLY + "mine = 1\n")
+    with tracker.watch():
+        (commit_repo / "kept.py").write_text(TIDY + "mine = 1\n")
+    assert tracker.settle() is False
+    assert "mine" not in git("show", ":kept.py").stdout
+
+
+def test_two_repairs_to_one_file_are_both_staged(
+    commit_repo: Path, git: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (commit_repo / "kept.py").write_text(UGLY)
+    git("add", "kept.py")
+    tracker = _tracker(commit_repo, monkeypatch)
+    for text in (TIDY + "# one\n", TIDY + "# two\n"):
+        with tracker.watch():
+            (commit_repo / "kept.py").write_text(text)
+    assert tracker.settle() is True
+    assert git("show", ":kept.py").stdout.endswith("# two\n")
+
+
+def test_structured_output_says_the_commit_was_stopped(
+    hooked: Path, git: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate passes, so only the envelope can tell a JSON reader (#390)."""
+    (hooked / "kept.py").write_text(UGLY)
+    git("add", "kept.py")
+    (hooked / "kept.py").write_text(UGLY + "mine  = 1\n")
+    monkeypatch.setenv(COMMIT_HOOK_ENV, "1")
+    for output in ("--json", "--porcelain"):
+        run = subprocess.run(
+            ["sm", "swab", output], cwd=hooked, capture_output=True, text=True
+        )
+        assert run.returncode == 1
+        assert "cannot stage for you: kept.py" in run.stdout
+        if output == "--json":
+            envelope = json.loads(run.stdout)
+            assert (envelope["status"], envelope["exit_code"]) == ("error", 1)
+            assert envelope["diagnostics"][0]["code"] == "commit_blocked"
