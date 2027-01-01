@@ -27,7 +27,17 @@ from slopmop.checks.constants import (
     JS_NO_TESTS_FOUND_JEST,
     js_no_tests_fix_suggestion,
 )
+from slopmop.checks.javascript.package_scripts import (
+    node_coverage_command,
+    non_jest_test_script,
+)
 from slopmop.checks.mixins import JavaScriptCheckMixin
+from slopmop.checks.suite_timeout import (
+    SUITE_TIMED_OUT_FIX,
+    suite_timed_out_message,
+    suite_timeout,
+    suite_timeout_field,
+)
 from slopmop.checks.timeouts import HEAVY_TASK_TIMEOUT, SLOW_TOOL_TIMEOUT
 from slopmop.constants import (
     COVERAGE_BELOW_THRESHOLD,
@@ -37,6 +47,7 @@ from slopmop.constants import (
     NPM_INSTALL_FAILED,
 )
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
+from slopmop.subprocess.runner import SubprocessResult
 
 DEFAULT_THRESHOLD = 80
 MAX_FILES_TO_SHOW = 5
@@ -45,6 +56,8 @@ DEFAULT_COVERAGE_COMMAND = (
 )
 DEFAULT_COVERAGE_REPORT_PATH = "coverage/coverage-summary.json"
 DEFAULT_COVERAGE_FORMAT = "json-summary"
+LCOV_REPORT_PATH = "coverage/lcov.info"
+NO_COVERAGE_COMMAND = "No coverage command is configured, so coverage was not measured"
 
 
 class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
@@ -68,10 +81,12 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
           lower on legacy codebases and ramp up over time.
       coverage_command: Command string parsed with ``shlex.split``
           into argv and executed without a shell. Defaults to Jest.
+          Empty means coverage is not measured, and the gate warns.
       coverage_report_path: Path to the generated coverage report,
           relative to project root. Defaults to
           ``coverage/coverage-summary.json``.
       coverage_format: ``json-summary``, ``lcov``, or ``deno``.
+      timeout: 300 — seconds the suite may run before it is stopped.
 
     Common failures:
       Below threshold: The output lists files with lowest
@@ -150,24 +165,34 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
                 description="Coverage report format: json-summary, lcov, or deno",
                 choices=["json-summary", "lcov", "deno"],
             ),
+            suite_timeout_field(),
         ]
 
     def init_config(self, project_root: str) -> dict[str, str]:
-        """Discover a strong-evidence Deno coverage workflow for hybrid repos."""
-        if not (
-            self.has_package_json(project_root) and self.is_deno_project(project_root)
-        ):
+        """Discover how this project measures coverage, when it isn't with jest."""
+        if self.has_package_json(project_root) and self.is_deno_project(project_root):
+            test_glob = self.discover_supabase_deno_test_glob(project_root)
+            if test_glob is not None:
+                return {
+                    "coverage_command": (
+                        "deno test --allow-all --no-check "
+                        f"--coverage=coverage/raw {test_glob}"
+                    ),
+                    "coverage_report_path": "coverage/raw",
+                    "coverage_format": "deno",
+                }
+        script = non_jest_test_script(project_root)
+        if script is None:
             return {}
-        test_glob = self.discover_supabase_deno_test_glob(project_root)
-        if test_glob is None:
-            return {}
+        command = node_coverage_command(script, LCOV_REPORT_PATH)
+        if command is None:
+            # Some other runner. Unset, and saying so on every run, beats
+            # running jest against tests written for something else (#396).
+            return {"coverage_command": ""}
         return {
-            "coverage_command": (
-                "deno test --allow-all --no-check "
-                f"--coverage=coverage/raw {test_glob}"
-            ),
-            "coverage_report_path": "coverage/raw",
-            "coverage_format": "deno",
+            "coverage_command": command,
+            "coverage_report_path": LCOV_REPORT_PATH,
+            "coverage_format": "lcov",
         }
 
     def skip_reason(self, project_root: str) -> str:
@@ -185,27 +210,61 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
                 duration=time.time() - start_time,
             )
 
+        command = self._get_coverage_command()
+        if not command:
+            return self._create_result(
+                status=CheckStatus.WARNED,
+                duration=time.time() - start_time,
+                output=NO_COVERAGE_COMMAND,
+                fix_suggestion=(
+                    "Set coverage_command, coverage_report_path and "
+                    "coverage_format (lcov works with most runners), e.g. "
+                    f"sm config --set {self.full_name} coverage_command "
+                    "'npx vitest run --coverage'"
+                ),
+                findings=[
+                    Finding(message=NO_COVERAGE_COMMAND, level=FindingLevel.WARNING)
+                ],
+            )
+
         if self._should_install_dependencies():
             dep_result = self._ensure_dependencies(project_root, start_time)
             if dep_result is not None:
                 return dep_result
 
-        result = self._run_command(
-            self._get_coverage_command(),
-            cwd=project_root,
-            timeout=HEAVY_TASK_TIMEOUT,
-        )
+        if self._get_coverage_format() == "lcov":
+            # node exits without running a test if the folder isn't there.
+            self._get_coverage_report_path(project_root).parent.mkdir(
+                parents=True, exist_ok=True
+            )
+
+        budget = suite_timeout(self.config)
+        result = self._run_command(command, cwd=project_root, timeout=budget)
         duration = time.time() - start_time
+
+        # Before the report is read: one on disk now is from an earlier run.
+        if result.timed_out:
+            message = suite_timed_out_message(budget)
+            return self._create_result(
+                status=CheckStatus.FAILED,
+                duration=duration,
+                output=result.output,
+                error=message,
+                fix_suggestion=SUITE_TIMED_OUT_FIX,
+                findings=[Finding(message=message, level=FindingLevel.ERROR)],
+            )
 
         coverage_data = self._parse_coverage_report(project_root)
         if coverage_data:
-            return self._evaluate_coverage(coverage_data, result.output, duration)
+            return self._unless_command_failed(
+                self._evaluate_coverage(coverage_data, result.output, duration), result
+            )
 
         # Fallback: parse from console output
         coverage = self._parse_coverage_output(result.output)
         fallback_result = self._evaluate_console_coverage(coverage, duration)
         if fallback_result is not None:
-            return fallback_result
+            return self._unless_command_failed(fallback_result, result)
 
         if "No tests found" in result.output:
             return self._no_tests_result(
@@ -232,10 +291,33 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
             ],
         )
 
+    def _unless_command_failed(
+        self, verdict: CheckResult, result: SubprocessResult
+    ) -> CheckResult:
+        """*verdict*, unless it is a pass from a command that reported failure.
+
+        A runner exits non-zero when a test fails or coverage misses the
+        project's own threshold, and can still write a report that clears ours.
+        """
+        if result.success or verdict.status == CheckStatus.FAILED:
+            return verdict
+        message = (
+            f"Coverage command failed (exit {result.returncode}), though its report "
+            "meets this gate's threshold. A test failed, or the project sets a "
+            "stricter threshold of its own"
+        )
+        return self._create_result(
+            status=CheckStatus.FAILED,
+            duration=verdict.duration,
+            output=result.output,
+            error=message,
+            findings=[Finding(message=message, level=FindingLevel.ERROR)],
+        )
+
     def _get_coverage_command(self) -> List[str]:
-        """Build the coverage command from config."""
+        """Build the coverage command from config; empty when there is none."""
         configured = self.config.get("coverage_command", DEFAULT_COVERAGE_COMMAND)
-        return shlex.split(configured)
+        return shlex.split(configured or "")
 
     def _get_coverage_report_path(self, project_root: str) -> Path:
         """Return the configured coverage report path."""
@@ -248,9 +330,9 @@ class JavaScriptCoverageCheck(BaseCheck, JavaScriptCheckMixin):
         return str(value).strip().lower()
 
     def _should_install_dependencies(self) -> bool:
-        """Install node deps when the coverage command is npm/npx based."""
+        """Install node deps when a package manager runs the coverage command."""
         cmd = self._get_coverage_command()
-        return bool(cmd) and cmd[0] in ("npm", "npx")
+        return bool(cmd) and cmd[0] in ("npm", "npx", "pnpm", "yarn")
 
     def _no_tests_result(
         self, message: str, duration: float, output: Optional[str] = None

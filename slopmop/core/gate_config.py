@@ -96,6 +96,25 @@ def gate_enablement(config: Mapping[str, Any], full_name: str) -> tuple[bool, st
     return True, ""
 
 
+def enable_advice(config: Mapping[str, Any], full_name: str) -> str:
+    """What to do to make a disabled gate run.
+
+    ``sm config --enable`` turns on the gate's own switch only. With the
+    category off the gate stays off, so that has to be said first.
+    """
+    command = f"sm config --enable {full_name}"
+    ref = GateRef.parse(full_name)
+    category_cfg = _mapping_or_empty(config.get(ref.category))
+    if category_cfg.get("enabled") is not False:
+        return command
+    category_on = f'set "enabled": true on "{ref.category}" in .sb_config.json'
+    without_category: dict[str, Any] = dict(config)
+    without_category[ref.category] = {**category_cfg, "enabled": True}
+    if is_gate_enabled(without_category, full_name):
+        return category_on
+    return f"{category_on}, then {command}"
+
+
 def is_gate_enabled(config: Mapping[str, Any], full_name: str) -> bool:
     """Boolean convenience wrapper over :func:`gate_enablement`."""
     enabled, _reason = gate_enablement(config, full_name)

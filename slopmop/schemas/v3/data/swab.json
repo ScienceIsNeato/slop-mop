@@ -35,6 +35,13 @@
         "$ref": "#/$defs/result"
       }
     },
+    "disabled_gates": {
+      "description": "Gates requested with -g that did not run because .sb_config.json disables them. Present only when there are any. If no requested gate ran, the envelope status is error.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "first_to_fix": {
       "$ref": "#/$defs/first_to_fix"
     },

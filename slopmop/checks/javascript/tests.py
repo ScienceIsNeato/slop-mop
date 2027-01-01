@@ -15,11 +15,17 @@ from slopmop.checks.base import (
 from slopmop.checks.constants import (
     JS_NO_TESTS_FOUND_EXPECTED,
     JS_NO_TESTS_FOUND_JEST,
-    TESTS_TIMED_OUT_MSG,
     js_no_tests_fix_suggestion,
 )
+from slopmop.checks.javascript.package_scripts import non_jest_test_script
 from slopmop.checks.mixins import JavaScriptCheckMixin
-from slopmop.checks.timeouts import HEAVY_TASK_TIMEOUT, SLOW_TOOL_TIMEOUT
+from slopmop.checks.suite_timeout import (
+    SUITE_TIMED_OUT_FIX,
+    suite_timed_out_message,
+    suite_timeout,
+    suite_timeout_field,
+)
+from slopmop.checks.timeouts import SLOW_TOOL_TIMEOUT
 from slopmop.constants import NPM_INSTALL_FAILED
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 
@@ -40,10 +46,12 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
           (``&&``, ``|``, redirects) are not supported.
           Default ``"npx --yes jest --ci --coverage"``.
           Override when the project uses a custom test script
-          (e.g. ``"npm test"``).
+          (e.g. ``"npm test"``). ``sm init`` does this itself when
+          package.json has a test script that does not run jest.
       exclude_dirs: Directories to exclude from test-file discovery.
           Files inside these directories are invisible to the gate.
           Default ``[]``.
+      timeout: 300 — seconds the suite may run before it is stopped.
 
     Pure Deno projects (detected via deno.json/deno.jsonc without
     package.json) are skipped automatically. Hybrid Node + Deno repos
@@ -53,8 +61,8 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
     Common failures:
       Test failures: Output shows FAIL lines. Run ``npm test`` for
           full details.
-      Timeout: Suite took > 5 minutes. Look for missing mocks
-          or slow async operations.
+      Timeout: Suite outran ``timeout``. Look for missing mocks or
+          slow async operations, or raise it on a slow runner.
       npm install failed: Check package.json syntax.
 
     Re-check:
@@ -109,6 +117,7 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
                     "(e.g. ['supabase/functions'] for Deno Edge Functions)."
                 ),
             ),
+            suite_timeout_field(),
         ]
 
     def skip_reason(self, project_root: str) -> str:
@@ -128,17 +137,20 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
         return shlex.split(configured)
 
     def init_config(self, project_root: str) -> dict[str, str]:
-        """Discover a strong-evidence Deno test workflow for hybrid repos."""
-        if not (
-            self.has_package_json(project_root) and self.is_deno_project(project_root)
-        ):
-            return {}
-        test_glob = self.discover_supabase_deno_test_glob(project_root)
-        if test_glob is None:
-            return {}
-        return {
-            "test_command": f"deno test --allow-all --no-check {test_glob}",
-        }
+        """Discover how this project runs its tests, when it isn't with jest."""
+        if self.has_package_json(project_root) and self.is_deno_project(project_root):
+            test_glob = self.discover_supabase_deno_test_glob(project_root)
+            if test_glob is not None:
+                return {
+                    "test_command": f"deno test --allow-all --no-check {test_glob}",
+                }
+        # Left on the default, a `node --test` project had jest downloaded and
+        # pointed at files it cannot run (#396).
+        if non_jest_test_script(project_root) is not None:
+            return {
+                "test_command": f"{self._detect_package_manager(project_root)} test"
+            }
+        return {}
 
     def _get_exclude_dirs(self) -> set[str]:
         """Return the set of directory names to exclude from discovery."""
@@ -148,9 +160,9 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
         return set(raw)
 
     def _should_install_dependencies(self) -> bool:
-        """Install node deps when the test command is npm/npx based."""
+        """Install node deps when a package manager runs the test command."""
         cmd = self._get_test_command()
-        return bool(cmd) and cmd[0] in ("npm", "npx")
+        return bool(cmd) and cmd[0] in ("npm", "npx", "pnpm", "yarn")
 
     def run(self, project_root: str) -> CheckResult:
         """Run test command."""
@@ -186,21 +198,20 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
                 )
 
         test_cmd = self._get_test_command()
-        result = self._run_command(
-            test_cmd, cwd=project_root, timeout=HEAVY_TASK_TIMEOUT
-        )
+        budget = suite_timeout(self.config)
+        result = self._run_command(test_cmd, cwd=project_root, timeout=budget)
 
         duration = time.time() - start_time
 
         if result.timed_out:
+            message = suite_timed_out_message(budget)
             return self._create_result(
                 status=CheckStatus.FAILED,
                 duration=duration,
                 output=result.output,
-                error=TESTS_TIMED_OUT_MSG,
-                findings=[
-                    Finding(message=TESTS_TIMED_OUT_MSG, level=FindingLevel.ERROR)
-                ],
+                error=message,
+                fix_suggestion=SUITE_TIMED_OUT_FIX,
+                findings=[Finding(message=message, level=FindingLevel.ERROR)],
             )
 
         if not result.success:

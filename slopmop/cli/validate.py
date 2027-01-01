@@ -544,6 +544,7 @@ def _run_validation_locked(
             sort_actionable_by_remediation_order=True,
             verbose=args.verbose,
             sail_mode=sail_mode,
+            requested_gates=gates if level_name is None else None,
         )
         report.baseline_filter = baseline_metadata
 
@@ -583,7 +584,7 @@ def _run_validation_locked(
                 # SARIF went to a file — human output continues below.
             else:
                 print(payload)
-                return 0 if effective_summary.all_passed else 1
+                return 0 if report.succeeded else 1
 
         if json_mode:
             output = JsonAdapter.render(report)
@@ -600,7 +601,7 @@ def _run_validation_locked(
         else:
             ConsoleAdapter(report).render()
 
-        return 0 if effective_summary.all_passed else 1
+        return 0 if report.succeeded else 1
     finally:
         # Ensure display is stopped on any exit
         if dynamic_display:

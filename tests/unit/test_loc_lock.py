@@ -2,6 +2,9 @@
 
 from textwrap import dedent
 
+import pytest
+
+from slopmop.checks.constants import JS_SOURCE_EXTENSIONS
 from slopmop.checks.quality.loc_lock import (
     LocLockCheck,
     _count_code_lines,
@@ -703,3 +706,61 @@ class TestFindingGuidance:
         assert "join lines" in suggestion
         # Explains WHY they won't work — the pre-emption.
         assert "already don't count" in suggestion
+
+
+class TestEcmaScriptModules:
+    """#394: .mjs and .cjs files were never read, so they always passed."""
+
+    @pytest.mark.parametrize("ext", sorted(JS_SOURCE_EXTENSIONS))
+    def test_every_js_extension_is_measured(self, tmp_path, ext):
+        body = "\n".join(_js_const_assignment_lines(120, "  "))
+        (tmp_path / f"app{ext}").write_text(f"function big() {{\n{body}\n}}\n")
+        check = LocLockCheck({"max_file_lines": 100})
+        result = check.run(str(tmp_path))
+        assert result.status == CheckStatus.FAILED
+        assert "big" in result.output
+        # Comments use the JS prefix, not the "#" fallback.
+        assert _count_code_lines("// a\nlet b;\n", ext) == 1
+
+
+class TestBlocksAreNotFunctions:
+    """#395: a top-level loop was reported as an oversized function, for()."""
+
+    BODY = "\n".join(_js_const_assignment_lines(120, "  "))
+
+    def _names(self, source, ext=".js"):
+        return [name for name, _, _ in LocLockCheck({})._find_functions(source, ext)]
+
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "for (const a of b)",
+            "if (a)",
+            "while (a)",
+            "switch (a)",
+        ],
+    )
+    def test_block_is_ignored_but_functions_inside_it_are_not(self, head):
+        source = f"{head} {{\n  function inner() {{\n{self.BODY}\n  }}\n}}\n"
+        assert self._names(source) == ["inner"]
+
+    def test_methods_are_still_found(self):
+        assert self._names("class A {\n  format(x) {\n  }\n}\n") == ["format"]
+
+    def test_else_if_in_c_is_not_a_function(self):
+        source = "void run(int a) {\n}\nelse if (a) {\n}\n"
+        assert self._names(source, ".c") == ["run"]
+
+    @pytest.mark.parametrize(
+        ("source", "ext", "name"),
+        [
+            ("pub fn with() {\n}\n", ".rs", "with"),
+            ("func catch() {\n}\n", ".go", "catch"),
+        ],
+    )
+    def test_declared_functions_may_be_named_like_a_block(self, source, ext, name):
+        assert self._names(source, ext) == [name]
+
+    def test_java_methods_are_called_by_name(self):
+        source = "  public void lock() {\n  }\n"
+        assert self._names(source, ".java") == ["lock"]

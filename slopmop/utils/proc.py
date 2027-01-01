@@ -17,9 +17,20 @@ import os
 import subprocess  # nosec B404 - this module exists to wrap it safely
 from typing import Any, List, Optional, cast
 
-from slopmop.checks.timeouts import SLOW_TOOL_TIMEOUT
+from slopmop.checks.timeouts import SLOW_TOOL_TIMEOUT, VALIDATION_RUN_TIMEOUT
 
-__all__ = ["bounded_run", "git_env"]
+__all__ = [
+    "RUN_TIMED_OUT",
+    "bounded_run",
+    "bounded_validation_run",
+    "git_env",
+    "validation_timed_out_line",
+]
+
+# Returned in place of an exit status when a validation run was stopped for
+# taking too long. Outside the range of real statuses, including the small
+# negative ones subprocess uses for "killed by signal N".
+RUN_TIMED_OUT = -1000
 
 # GIT_* variables that only restrict where git may look. Keeping them is
 # strictly safer than dropping them: the risk being guarded against is a
@@ -85,6 +96,28 @@ def bounded_run(
             timeout=timeout if timeout is not None else SLOW_TOOL_TIMEOUT,
             **kwargs,
         ),
+    )
+
+
+def bounded_validation_run(command: List[str], **kwargs: Any) -> int:
+    """Exit status of a command that runs gates, or :data:`RUN_TIMED_OUT`.
+
+    Everything that starts a nested ``sm scour`` belongs here rather than on
+    :func:`bounded_run`, whose default suits git and ``gh``. Callers that
+    forgot to override it killed healthy runs at 120 seconds and died with a
+    traceback; #356 corrected one of them and #392 found the next.
+    """
+    try:
+        return bounded_run(command, timeout=VALIDATION_RUN_TIMEOUT, **kwargs).returncode
+    except subprocess.TimeoutExpired:
+        return RUN_TIMED_OUT
+
+
+def validation_timed_out_line(what: str) -> str:
+    """One sentence saying *what* was stopped, and that it proves nothing."""
+    return (
+        f"{what} was stopped after {VALIDATION_RUN_TIMEOUT // 60} minutes "
+        "without finishing, so it says nothing about the code either way."
     )
 
 

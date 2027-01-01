@@ -55,6 +55,7 @@ class TestJavaScriptCoverageConfig:
         run_result = MagicMock()
         run_result.success = True
         run_result.output = "ok"
+        run_result.timed_out = False
 
         with (
             patch.object(check, "has_javascript_test_files", return_value=True),

@@ -23,6 +23,7 @@ from slopmop.baseline import generate_baseline_snapshot_from_artifact
 from slopmop.checks import ensure_checks_registered
 from slopmop.checks.base import BaseCheck, RemediationChurn
 from slopmop.checks.custom import register_custom_gates
+from slopmop.cli._refit_commit import commit_current_changes
 from slopmop.cli._refit_precheck import (
     _PROBE_TIMEOUT,
     apply_review_actions,
@@ -41,7 +42,12 @@ from slopmop.core.gate_config import GateRef
 from slopmop.core.registry import get_registry
 from slopmop.reporting.envelope import Status, build_envelope
 from slopmop.utils import iso_now
-from slopmop.utils.proc import bounded_run
+from slopmop.utils.proc import (
+    RUN_TIMED_OUT,
+    bounded_run,
+    bounded_validation_run,
+    validation_timed_out_line,
+)
 from slopmop.workflow.state_machine import RepoPhase
 from slopmop.workflow.state_store import read_phase
 
@@ -290,7 +296,7 @@ def _run_scour(
     env = os.environ.copy()
     env["SLOPMOP_SKIP_REPO_LOCK"] = "1"
     env["SLOPMOP_NESTED_VALIDATE_OWNER"] = _NESTED_VALIDATE_OWNER
-    result = bounded_run(
+    return bounded_validation_run(
         command,
         cwd=project_root,
         env=env,
@@ -298,7 +304,6 @@ def _run_scour(
         text=True,
         check=False,
     )
-    return result.returncode
 
 
 def _load_plan(project_root: Path) -> Dict[str, Any]:
@@ -727,45 +732,8 @@ def _status_is_same(before: List[str], after: List[str]) -> bool:
     return before == after
 
 
-def _commit_current_changes(project_root: Path, message: str) -> Tuple[int, str]:
-    # Two-step add: first flush any tracked-file deletions/modifications,
-    # then stage everything new while explicitly excluding .slopmop.
-    # -c advice.addIgnoredFile=false suppresses the advisory warning that
-    # fires on git ≥2.39 when a gitignored path is named in a negative
-    # pathspec.  Genuine staging failures still propagate non-zero.
-    for add_cmd in (
-        ["git", "add", "-u"],
-        [
-            "git",
-            "-c",
-            "advice.addIgnoredFile=false",
-            "add",
-            "-A",
-            "--",
-            ".",
-            ":!.slopmop",
-        ],
-    ):
-        add_result = bounded_run(
-            add_cmd,
-            cwd=project_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if add_result.returncode != 0:
-            detail = (add_result.stderr or add_result.stdout or "").strip()
-            return add_result.returncode, detail or "git add failed"
-
-    commit_result = bounded_run(
-        ["git", "commit", "-m", message],
-        cwd=project_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    detail = (commit_result.stderr or commit_result.stdout or "").strip()
-    return commit_result.returncode, detail
+# _refit_iteration reaches this through the module, and tests replace it here.
+_commit_current_changes = commit_current_changes
 
 
 def _advance_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
@@ -791,11 +759,19 @@ def _load_continue_plan(
         if precheck is not None:
             status = str(precheck.get("status", "blocked_on_gate_fidelity"))
             next_action = "Run `sm refit --start` to resume staged prechecks."
-            lines = (
-                _runnability_block_lines(project_root, precheck)
-                if status == "blocked_on_gate_runnability"
-                else _fidelity_block_lines(project_root, precheck)
-            )
+            if status == "blocked_on_gate_runnability":
+                lines = _runnability_block_lines(project_root, precheck)
+            elif pending_fidelity_entries(precheck):
+                lines = _fidelity_block_lines(project_root, precheck)
+            else:
+                # Every gate is reviewed; `--start` stopped later than that.
+                # Listing approval steps for zero pending gates sent people
+                # looking for a decision that was not there (#392).
+                lines = [
+                    "There is no refit plan yet. Every gate has been reviewed, "
+                    "but `sm refit --start` stopped before it wrote the plan.",
+                    "Nothing is waiting on a decision. Rerun: sm refit --start",
+                ]
             _emit_standalone_protocol(
                 args,
                 project_root,
@@ -1054,14 +1030,29 @@ def _generate_plan_from_trustworthy_scour(
     artifact_path = _initial_scour_path(project_root)
     exit_code = _run_scour(project_root, artifact_path)
     if exit_code not in {0, 1}:
+        timed_out = exit_code == RUN_TIMED_OUT
         _emit_standalone_protocol(
             args,
             project_root,
             event="initial_scour_error",
             status="initial_scour_error",
-            next_action="Inspect the initial scour failure and rerun `sm refit --start`.",
+            next_action=(
+                "Run `sm scour --no-auto-fix` to see which gate does not finish."
+                if timed_out
+                else "Inspect the initial scour failure and rerun `sm refit --start`."
+            ),
             human_lines=[
-                "Refit could not generate a plan because the initial scour run errored."
+                "Refit could not generate a plan. "
+                + (
+                    validation_timed_out_line("The initial scour")
+                    if timed_out
+                    else "The initial scour run errored."
+                ),
+                (
+                    "To see which gate does not finish: sm scour --no-auto-fix"
+                    if timed_out
+                    else f"Artifact: {artifact_path}"
+                ),
             ],
             details={"artifact": str(artifact_path)},
             exit_code=1,
