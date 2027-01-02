@@ -2,7 +2,7 @@
 
 import shlex
 import time
-from typing import List
+from typing import List, Optional
 
 from slopmop.checks.base import (
     BaseCheck,
@@ -16,6 +16,10 @@ from slopmop.checks.constants import (
     JS_NO_TESTS_FOUND_EXPECTED,
     JS_NO_TESTS_FOUND_JEST,
     js_no_tests_fix_suggestion,
+)
+from slopmop.checks.javascript.inline_scripts import (
+    flag_inline_scripts,
+    inline_script_cache_inputs,
 )
 from slopmop.checks.javascript.package_scripts import non_jest_test_script
 from slopmop.checks.mixins import JavaScriptCheckMixin
@@ -51,6 +55,9 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
       exclude_dirs: Directories to exclude from test-file discovery.
           Files inside these directories are invisible to the gate.
           Default ``[]``.
+      include_paths: Paths this gate is meant to cover. HTML pages in
+          them with sizeable inline scripts are flagged, since tests
+          cannot import that code.
       timeout: 300 — seconds the suite may run before it is stopped.
 
     Pure Deno projects (detected via deno.json/deno.jsonc without
@@ -164,7 +171,14 @@ class JavaScriptTestsCheck(BaseCheck, JavaScriptCheckMixin):
         cmd = self._get_test_command()
         return bool(cmd) and cmd[0] in ("npm", "npx", "pnpm", "yarn")
 
+    def cache_inputs(self, project_root: str) -> Optional[str]:
+        return inline_script_cache_inputs(self, project_root)
+
     def run(self, project_root: str) -> CheckResult:
+        """Run the suite, then say what code it could not have covered."""
+        return flag_inline_scripts(self, project_root, self._run_suite(project_root))
+
+    def _run_suite(self, project_root: str) -> CheckResult:
         """Run test command."""
         start_time = time.time()
 

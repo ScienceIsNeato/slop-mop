@@ -103,6 +103,18 @@
             "reason": {"type": "string"}
           }
         },
+        "mergeability": {
+          "description": "GitHub's own answer on whether the PR can merge. can_merge is null when GitHub gave none. reasons lists what is known to block it, and what the branch rules ask for.",
+          "type": "object",
+          "required": ["state", "can_merge", "reasons"],
+          "additionalProperties": true,
+          "properties": {
+            "state": {"type": "string"},
+            "can_merge": {"type": ["boolean", "null"]},
+            "reasons": {"type": "array", "items": {"type": "string"}},
+            "detail": {"type": "string"}
+          }
+        },
         "pr_feedback": {
           "type": "object",
           "required": ["gate", "status"],
@@ -118,7 +130,7 @@
       }
     },
     "status": {
-      "description": "CI-status snapshot from `sm buff status` / `watch`. The overall_state token names the verdict; checks carries the live tally; feedback mirrors the PR review-thread gate.",
+      "description": "CI-status snapshot from `sm buff status` / `watch`. The overall_state token names the verdict: clean means GitHub would merge the PR, and merge_blocked with exit code 0 means it only waits on people; checks carries the live tally; feedback mirrors the PR review-thread gate.",
       "type": "object",
       "required": ["overall_state"],
       "additionalProperties": false,
@@ -126,6 +138,8 @@
         "overall_state": {
           "enum": [
             "clean",
+            "merge_blocked",
+            "merge_unknown",
             "ci_failed",
             "ci_in_progress",
             "feedback_blocked",
@@ -152,6 +166,17 @@
               "type": "array",
               "items": {"type": "string"}
             }
+          }
+        },
+        "mergeability": {
+          "description": "GitHub's own answer on whether the PR can merge. can_merge is null when GitHub gave none. reasons lists what is known to block it, and what the branch rules ask for.",
+          "type": "object",
+          "required": ["state", "can_merge", "reasons"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {"type": "string"},
+            "can_merge": {"type": ["boolean", "null"]},
+            "reasons": {"type": "array", "items": {"type": "string"}}
           }
         },
         "feedback": {

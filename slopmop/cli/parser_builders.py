@@ -573,7 +573,7 @@ class RefitParserBuilder:
             "--finish",
             dest="finish",
             action="store_true",
-            help="Check plan completion and transition from remediation to maintenance.",
+            help="Confirm with a full scour, then transition from remediation to maintenance.",
         )
         mode_group.add_argument(
             "--skip",

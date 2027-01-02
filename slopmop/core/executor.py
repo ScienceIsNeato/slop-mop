@@ -5,10 +5,11 @@ dependencies, and implementing fail-fast behavior.
 """
 
 import concurrent.futures
+import contextlib
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Set, Tuple
 
 from slopmop.checks.base import BaseCheck
 from slopmop.core.cache import (
@@ -19,6 +20,7 @@ from slopmop.core.cache import (
     store_result,
 )
 from slopmop.core.gate_config import enable_advice, gate_enablement
+from slopmop.core.named_scope import cannot_check_named_scope
 from slopmop.core.registry import CheckRegistry, get_registry
 from slopmop.core.result import (
     CheckResult,
@@ -140,6 +142,13 @@ class CheckExecutor:
             Callable[[List[tuple[str, Optional[str], bool, Optional[str]]]], None]
         ] = None
         self._processing_priority: Dict[str, Tuple[int, int, str]] = {}
+        self._watch_auto_fix: Callable[[], ContextManager[None]] = (
+            contextlib.nullcontext
+        )
+
+    def set_auto_fix_watcher(self, watch: Callable[[], ContextManager[None]]) -> None:
+        """Set a context manager to enter around each gate's auto-fix."""
+        self._watch_auto_fix = watch
 
     def set_progress_callback(self, callback: Callable[[CheckResult], None]) -> None:
         """Set callback for check completion events.
@@ -353,10 +362,18 @@ class CheckExecutor:
         # Filter to applicable checks
         applicable = [c for c in enabled_checks if c.is_applicable(project_root)]
         skipped = [c for c in enabled_checks if c not in applicable]
+        cannot_run: List[BaseCheck] = []
 
         # Log non-applicable checks with reason
         for check in skipped:
             reason = check.skip_reason(project_root)
+            unchecked = cannot_check_named_scope(check, project_root, config, reason)
+            if unchecked is not None:
+                self._results[check.full_name] = unchecked
+                cannot_run.append(check)
+                if self._on_check_complete:
+                    self._on_check_complete(unchecked)
+                continue
             logger.debug(f"Not applicable — {check.full_name}: {reason}")
             self._results[check.full_name] = CheckResult(
                 name=check.full_name,
@@ -399,7 +416,8 @@ class CheckExecutor:
             self._on_pending_checks(pending_info)
 
         # Build dependency graph
-        dep_graph = self._build_dependency_graph(applicable)
+        # Gates that failed without running still hold back what needs them.
+        dep_graph = self._build_dependency_graph([*applicable, *cannot_run])
         self._processing_priority = {
             c.full_name: self._registry.remediation_sort_key(c) for c in applicable
         }
@@ -412,6 +430,9 @@ class CheckExecutor:
             auto_fix,
             timings=timings,
             swabbing_timeout=swabbing_timeout,
+            already_failed={
+                c.full_name: self._results[c.full_name] for c in cannot_run
+            },
         )
 
         # Persist cache if any entries were added/updated
@@ -615,6 +636,7 @@ class CheckExecutor:
         auto_fix: bool,
         timings: Optional[Dict[str, float]] = None,
         swabbing_timeout: Optional[int] = None,
+        already_failed: Optional[Dict[str, CheckResult]] = None,
     ) -> None:
         """Execute checks respecting dependencies with wall-clock budget.
 
@@ -644,12 +666,13 @@ class CheckExecutor:
             auto_fix: Whether to auto-fix
             timings: Optional historical timing map (name → seconds)
             swabbing_timeout: Time budget in seconds (None or ≤0 = no limit)
+            already_failed: Results of gates in the graph that failed unrun
         """
         check_map = {c.full_name: c for c in checks}
         completed: Set[str] = set()
         pending = set(check_map.keys())
         timings = timings or {}
-        available_results: Dict[str, CheckResult] = {}
+        available_results: Dict[str, CheckResult] = dict(already_failed or {})
         buffered_results: Dict[str, CheckResult] = {}
 
         budget_active = swabbing_timeout is not None and swabbing_timeout > 0
@@ -1113,7 +1136,8 @@ class CheckExecutor:
         # Try auto-fix first if enabled
         if auto_fix and check.can_auto_fix():
             try:
-                fixed = check.auto_fix(project_root)
+                with self._watch_auto_fix():
+                    fixed = check.auto_fix(project_root)
                 if fixed:
                     logger.debug(f"Auto-fixed issues for {check.name}")
             except Exception as e:

@@ -357,3 +357,17 @@ def test_test_repos_ignore_the_repo_being_committed(
     assert _commit_count(repos.main) == 1
     monkeypatch.delenv("GIT_DIR", raising=False)
     assert _git_in(real, "rev-parse", "--verify", "HEAD").returncode != 0
+
+
+def test_sm_is_told_a_commit_is_under_way_when_git_does_not_run_the_hook(
+    checkouts: Checkouts, tmp_path: Path
+) -> None:
+    """sm stages its repairs only during a commit, which git normally signals."""
+    told = tmp_path / "told"
+    _write_script(
+        tmp_path / "bin" / "sm", f'#!/bin/sh\necho "$SLOPMOP_COMMIT_HOOK" > "{told}"\n'
+    )
+    checkouts.install_repo_hook()
+    checkouts.use_global_hook(CUSTOM_GLOBAL_HOOK)
+    assert _make_empty_commit(checkouts.worktree, wrapped=True).returncode == 0
+    assert told.read_text().strip() == "1"

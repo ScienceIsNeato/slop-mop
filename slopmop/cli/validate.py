@@ -22,6 +22,7 @@ from slopmop.core.lock import SmLockError, max_expected_duration, sm_lock
 from slopmop.core.registry import get_registry
 from slopmop.core.result import CheckResult, CheckStatus
 from slopmop.core.run_context import set_run_level
+from slopmop.core.staged_repairs import StagedRepairs
 from slopmop.reporting.adapters import (
     ConsoleAdapter,
     JsonAdapter,
@@ -486,6 +487,12 @@ def _run_validation_locked(
         else:
             auto_fix = True
 
+    # A commit hook judges the working tree but git commits the index, so a
+    # repair has to be staged to count (#390).
+    repairs = StagedRepairs.for_this_commit(project_root) if auto_fix else None
+    if repairs is not None:
+        executor.set_auto_fix_watcher(repairs.watch)
+
     try:
         # Run checks
         summary = executor.run_checks(
@@ -507,6 +514,9 @@ def _run_validation_locked(
             # adapter already shows failure details.  Printing them
             # individually via on_check_complete() too caused
             # double-reported failures (token sink #1).
+
+        if repairs is not None:
+            repairs.settle()
 
         # ── Unified output pipeline ─────────────────────────────────
         # RunReport derives everything any adapter needs — once, here.
@@ -547,6 +557,7 @@ def _run_validation_locked(
             requested_gates=gates if level_name is None else None,
         )
         report.baseline_filter = baseline_metadata
+        report.commit_blocked = repairs.blocked_reason if repairs else None
 
         sarif_requested = getattr(args, "sarif_output", False)
         output_file = getattr(args, "output_file", None)

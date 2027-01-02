@@ -98,6 +98,15 @@ def run_pr_feedback_gate(pr_number: int | None, project_root: str) -> CheckResul
                 os.environ["GITHUB_PR_NUMBER"] = original_pr_env
 
 
+def print_unverified_feedback(prefix: str, result: CheckResult) -> None:
+    """Say which lookup failed and what to do, not only that one did."""
+    print(f"{prefix}: could not verify unresolved PR feedback.")
+    if result.error or result.output:
+        print(f"ERROR: {result.error or result.output}")
+    if result.fix_suggestion:
+        print(f"Next step: {result.fix_suggestion}")
+
+
 def fire_buff_hook(has_issues: bool) -> None:
     """Notify workflow hooks that buff completed."""
 

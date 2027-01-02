@@ -118,9 +118,14 @@ def print_inspect_state_summary(
     scan_state, scan_detail = _scan_state_label(scan_exit, payload)
     feedback_state, feedback_detail = feedback_state_label(feedback_result)
     overall_state, overall_detail = _inspect_overall_state(scan_state, feedback_state)
+    merge = cast(dict[str, Any], payload.get("mergeability") or {})
+    if merge and not merge["can_merge"] and overall_state in ("clean", "resolved"):
+        overall_state = "not ready to merge"
     print("== Buff PR state ==")
     print(f"Scan artifact: {scan_state} - {scan_detail}")
     print(f"PR feedback: {feedback_state} - {feedback_detail}")
+    if merge:
+        print(f"Merge: {merge['detail']}")
     print(f"Overall: {overall_state} - {overall_detail}")
     print()
 

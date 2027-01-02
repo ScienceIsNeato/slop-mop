@@ -74,7 +74,8 @@ def _glob_match(path: str, pattern: str) -> bool:
             parts.append("[^/]")
             i += 1
         elif pattern[i] == "[":
-            # Character class — pass through verbatim to preserve [Bb], [^x], etc.
+            # Character class — passed through to preserve [Bb], [^x], etc.,
+            # except that a glob negates with ``!`` where a regex needs ``^``.
             j = i + 1
             if j < len(pattern) and pattern[j] in ("!", "^"):
                 j += 1
@@ -82,7 +83,10 @@ def _glob_match(path: str, pattern: str) -> bool:
                 j += 1  # ] immediately after opening bracket is a literal ]
             while j < len(pattern) and pattern[j] != "]":
                 j += 1
-            parts.append(pattern[i : j + 1])
+            chars = pattern[i + 1 : j + 1]
+            if chars.startswith("!"):
+                chars = f"^/{chars[1:]}"  # never a path separator
+            parts.append(f"[{chars}")
             i = j + 1
         else:
             parts.append(re.escape(pattern[i]))
@@ -128,6 +132,25 @@ def is_path_excluded(path: str | Path, raw_filters: Iterable[str]) -> bool:
                 return True
             continue
         if normalized_filter in rel_parts:
+            return True
+    return False
+
+
+def path_in_scope(path: str | Path, scope: Iterable[str]) -> bool:
+    """Return whether a repo-relative path is one that *scope* names.
+
+    Entries are files, folders or globs. Unlike an exclude filter, a bare name
+    means that path from the repo root and not any folder so called.
+    """
+    rel_path = normalize_path_filter(str(path))
+    for raw in scope:
+        entry = normalize_path_filter(raw)
+        if entry in ("", "."):
+            return True
+        # Literal first: ``app/[id]`` is a folder in some frameworks.
+        if rel_path == entry or rel_path.startswith(f"{entry}/"):
+            return True
+        if any(ch in entry for ch in "*?[") and _glob_match(rel_path, entry):
             return True
     return False
 

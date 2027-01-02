@@ -90,18 +90,9 @@ class TestMigrationsModuleEntryPoint:
     def test_it_applies_migrations_and_reports_them(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """End to end: the entry point actually strips a shadowing default."""
+        """End to end: the entry point actually rewrites the config."""
         (tmp_path / CONFIG_FILE).write_text(
-            json.dumps(
-                {
-                    "overconfidence": {
-                        "include_dirs": ["mypkg"],
-                        "gates": {"untested-code.py": {"include_dirs": []}},
-                    }
-                }
-            )
-            + "\n",
-            encoding="utf-8",
+            json.dumps({"swabbing_time": 20}) + "\n", encoding="utf-8"
         )
 
         code = migrations_main(
@@ -109,19 +100,18 @@ class TestMigrationsModuleEntryPoint:
                 "--project-root",
                 str(tmp_path),
                 "--from-version",
-                "2.19.0",
+                "0.14.1",
                 "--to-version",
-                "2.20.0",
+                "0.15.0",
             ]
         )
 
         assert code == 0
         payload = json.loads(capsys.readouterr().out)
-        assert "strip-shadowing-inheritable-defaults" in payload["applied"]
+        assert "rename-swabbing-time-to-timeout" in payload["applied"]
 
         config = json.loads((tmp_path / CONFIG_FILE).read_text(encoding="utf-8"))
-        gate = config["overconfidence"]["gates"]["untested-code.py"]
-        assert "include_dirs" not in gate, "the shadowing default survived"
+        assert config == {"swabbing_timeout": 20}
 
     def test_failure_exits_non_zero(self, tmp_path: Path) -> None:
         with patch(

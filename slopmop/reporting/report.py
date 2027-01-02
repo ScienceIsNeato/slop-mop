@@ -280,6 +280,8 @@ class RunReport:
     verify_command: Optional[str] = None
     first_to_fix: Optional[str] = None
     baseline_filter: Optional[Dict[str, object]] = None
+    # Set when the gates are fine but the commit they ran for must not go ahead.
+    commit_blocked: Optional[str] = None
     # next_step is emitted on success to tell the agent what to do now.
     # Computed from the current workflow state + sail mode when available.
     next_step: Optional[str] = None
@@ -427,6 +429,8 @@ class RunReport:
         switches off a gate that was named and no other one named reached a
         verdict, there is none to give, and exit 0 was read as a pass (#397).
         """
+        if self.commit_blocked:
+            return False
         reached = [*self.passed, *self.warned, *self.failed, *self.errored]
         if self.disabled_requests and not any(
             r.name in self.requested_gates for r in reached

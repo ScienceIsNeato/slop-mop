@@ -7,7 +7,9 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from slopmop.cli import _buff_status as status_mod
 from slopmop.cli import buff as buff_mod
+from slopmop.cli._buff_mergeability import Mergeability
 from slopmop.cli.barnacle import AUTO_FILE_DISABLED_ENVAR
 from slopmop.core.result import CheckResult, CheckStatus
 
@@ -32,6 +34,14 @@ class _FakeLock:
 def fake_lock(_project_root, _verb):
     """Drop-in replacement for sm_lock that never blocks."""
     return _FakeLock()
+
+
+@pytest.fixture(autouse=True)
+def _github_allows_merging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep buff tests off the network; tests of a blocked merge override it."""
+    allowed = Mock(return_value=Mergeability("CLEAN", True))
+    monkeypatch.setattr(buff_mod, "_fetch_mergeability", allowed)
+    monkeypatch.setattr(status_mod, "_fetch_mergeability", allowed)
 
 
 @pytest.fixture

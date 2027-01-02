@@ -17,8 +17,9 @@ limits.
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 import slopmop.cli.refit as _refit
 from slopmop.checks.base import BaseCheck
@@ -105,9 +106,25 @@ def _out_of_scope_warning(project_root: Path, paths: List[str]) -> List[str]:
     ]
 
 
+@dataclass(frozen=True)
+class FormattingCommit:
+    """What ``--start`` reformatted and committed; empty when nothing was."""
+
+    commit_sha: Optional[str] = None
+    files: Tuple[str, ...] = ()
+    scope_warning: str = ""
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "commit_sha": self.commit_sha,
+            "files": list(self.files),
+            "scope_warning": self.scope_warning or None,
+        }
+
+
 def run_formatting_quarantine_commit(
     args: argparse.Namespace, project_root: Path
-) -> bool:
+) -> Optional[FormattingCommit]:
     """Run all auto-fixable formatters and commit any changes as a dedicated
     formatting-only commit.
 
@@ -115,8 +132,9 @@ def run_formatting_quarantine_commit(
     the initial scour so that gate analysis sees a fully-formatted codebase
     and no structural commits are contaminated with formatter noise.
 
-    Returns True on success (commit made, or nothing to commit), False if a
-    git operation fails.
+    Returns what was committed, which may be nothing, or None if a git
+    operation fails. Under ``--json`` this is the only account of it: refit
+    prints a single envelope, so nothing can be reported from here (#360).
     """
     json_mode = getattr(args, "json_output", False)
     project_root_str = str(project_root)
@@ -133,7 +151,7 @@ def run_formatting_quarantine_commit(
                 "  ℹ No formatter-applicable language detected"
                 " — skipping formatting commit."
             )
-        return True
+        return FormattingCommit()
 
     # Snapshot dirty files before running formatters so that upstream
     # changes (e.g. .gitignore from ensure_slopmop_gitignored) are not
@@ -154,8 +172,9 @@ def run_formatting_quarantine_commit(
             print(
                 "✅ Codebase already fully formatted" " — no formatting commit needed."
             )
-        return True
+        return FormattingCommit()
 
+    scope_warning = _out_of_scope_warning(project_root, formatter_paths)
     if not json_mode:
         # This commit lands without being asked, so what it contains has to be
         # readable at the moment it happens. It previously printed a count
@@ -169,7 +188,7 @@ def run_formatting_quarantine_commit(
         if len(formatter_paths) > _FORMATTING_PREVIEW_LIMIT:
             remaining = len(formatter_paths) - _FORMATTING_PREVIEW_LIMIT
             print(f"      ... and {remaining} more")
-        for line in _out_of_scope_warning(project_root, formatter_paths):
+        for line in scope_warning:
             print(line)
         print("  Committing as dedicated formatting commit…")
 
@@ -185,7 +204,7 @@ def run_formatting_quarantine_commit(
                 f"Failed to stage formatting changes: {err or 'unknown error'}"
             ],
         )
-        return False
+        return None
 
     commit_msg = (
         "style: automated formatting pass (zero logic changes) [slop-mop refit]\n\n"
@@ -205,12 +224,16 @@ def run_formatting_quarantine_commit(
                 f"Failed to commit formatting changes: {err or 'unknown error'}"
             ],
         )
-        return False
+        return None
 
     head_sha = _refit._current_head(project_root) or "unknown"
     if not json_mode:
         print(f"✅ Formatting commit created: {head_sha[:8]}")
-    return True
+    return FormattingCommit(
+        commit_sha=head_sha,
+        files=tuple(formatter_paths),
+        scope_warning=" ".join(line.strip() for line in scope_warning),
+    )
 
 
 def drain_formatting_before_commit(

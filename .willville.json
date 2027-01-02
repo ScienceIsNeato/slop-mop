@@ -1,7 +1,7 @@
 {
   "agent": {
-    "status": "Making CI own up to two checks that were failing without anyone seeing it",
-    "direction": "Green means green again, then cut 2.20.0",
-    "last_update": "2027-01-01T19:58:00Z"
+    "status": "Clearing out the bug backlog before 2.20.0 - all eight leftover bugs are fixed and PR #406 is caught up with main",
+    "direction": "Get it merged, then cut 2.20.0 with only feature ideas left on the list",
+    "last_update": "2027-01-02T01:03:00Z"
   }
 }

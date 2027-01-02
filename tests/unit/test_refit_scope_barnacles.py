@@ -415,7 +415,9 @@ class TestQuarantineCommitIsLegible:
         from slopmop.cli import _refit_formatting as fmt
 
         self._wire(monkeypatch, scoped_repo, ["paperbot/bot.py"])
-        assert fmt.run_formatting_quarantine_commit(self._args(), scoped_repo) is True
+        result = fmt.run_formatting_quarantine_commit(self._args(), scoped_repo)
+        assert result is not None and result.files == ("paperbot/bot.py",)
+        assert result.scope_warning == ""
 
         out = capsys.readouterr().out
         assert "1 file(s) reformatted:" in out
@@ -429,7 +431,8 @@ class TestQuarantineCommitIsLegible:
         from slopmop.cli import _refit_formatting as fmt
 
         self._wire(monkeypatch, scoped_repo, ["paperbot/bot.py", "demo.py"])
-        fmt.run_formatting_quarantine_commit(self._args(), scoped_repo)
+        result = fmt.run_formatting_quarantine_commit(self._args(), scoped_repo)
+        assert result is not None and "fall outside" in result.scope_warning
 
         out = capsys.readouterr().out
         warn_index = out.index("fall outside")
@@ -456,7 +459,8 @@ class TestQuarantineCommitIsLegible:
         from slopmop.cli import _refit_formatting as fmt
 
         calls = self._wire(monkeypatch, scoped_repo, [])
-        assert fmt.run_formatting_quarantine_commit(self._args(), scoped_repo) is True
+        result = fmt.run_formatting_quarantine_commit(self._args(), scoped_repo)
+        assert result == fmt.FormattingCommit()
         assert calls == []
         assert "already fully formatted" in capsys.readouterr().out
 

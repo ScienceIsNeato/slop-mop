@@ -26,6 +26,7 @@ from slopmop.checks.base import (
     RemediationChurn,
 )
 from slopmop.checks.constants import tautological_assertion_reason
+from slopmop.checks.javascript.source_mask import mask_source
 from slopmop.checks.mixins import JavaScriptCheckMixin
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 
@@ -176,97 +177,36 @@ def _find_test_files(project_root: str, exclude_dirs: List[str]) -> Iterator[Pat
                 yield Path(dirpath) / filename
 
 
-def _strip_comments(body: str) -> str:  # noqa: ambiguity-mine
-    """Remove single-line and multi-line comments from body."""
-    body = re.sub(r"//.*$", "", body, flags=re.MULTILINE)
-    body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
-    return body
+def _body_span(code: str, brace_start: int) -> slice:
+    """Locate a function body from its opening brace.
 
-
-def _extract_test_body(content: str, start_pos: int) -> Tuple[str, int]:
-    """Extract the body of a test function from content starting at brace position.
-
-    Handles braces inside string literals and comments correctly.
-    Returns (body_content, end_position).
+    *code* must be masked source, so every brace left in it is real.
     """
-    brace_count = 1
-    pos = start_pos + 1  # Start after opening brace
-    length = len(content)
-
-    while pos < length and brace_count > 0:
-        char = content[pos]
-
-        # Skip string literals (single/double/backtick quoted)
-        if char in ("'", '"', "`"):
-            quote = char
-            pos += 1
-            while pos < length:
-                if content[pos] == "\\" and pos + 1 < length:
-                    pos += 2  # Skip escaped character
-                    continue
-                if content[pos] == quote:
-                    pos += 1
-                    break
-                pos += 1
-            continue
-
-        # Skip single-line comments
-        if char == "/" and pos + 1 < length and content[pos + 1] == "/":
-            pos += 2
-            while pos < length and content[pos] != "\n":
-                pos += 1
-            continue
-
-        # Skip multi-line comments
-        if char == "/" and pos + 1 < length and content[pos + 1] == "*":
-            pos += 2
-            while pos + 1 < length:
-                if content[pos] == "*" and content[pos + 1] == "/":
-                    pos += 2
-                    break
-                pos += 1
-            continue
-
-        if char == "{":
-            brace_count += 1
-        elif char == "}":
-            brace_count -= 1
-        pos += 1
-
-    body = content[start_pos + 1 : pos - 1]
-    return body, pos
-
-
-def _is_empty_body(body: str) -> bool:
-    """Check if test body is effectively empty."""
-    stripped = _strip_comments(body).strip()
-    return len(stripped) == 0
+    depth = 0
+    for pos in range(brace_start, len(code)):
+        if code[pos] == "{":
+            depth += 1
+        elif code[pos] == "}":
+            depth -= 1
+            if depth == 0:
+                return slice(brace_start + 1, pos)
+    return slice(brace_start + 1, len(code))
 
 
 def _check_tautology(body: str) -> Optional[str]:
     """Check if body contains tautological assertions. Returns reason if found."""
-    stripped = _strip_comments(body)
     for pattern, reason in TAUTOLOGY_PATTERNS:
-        if pattern.search(stripped):
+        if pattern.search(body):
             return reason
     return None
 
 
 def _has_assertions(
-    body: str, extra_patterns: Optional[List[Pattern[str]]] = None
+    code: str, extra_patterns: Optional[List[Pattern[str]]] = None
 ) -> bool:
-    """Check if body has any assertion calls."""
-    stripped = _strip_comments(body)
-    if EXPECT_PATTERN.search(stripped):
-        return True
-    for pattern in ALTERNATIVE_ASSERTIONS:
-        if pattern.search(stripped):
-            return True
-    if extra_patterns:
-        for pattern in extra_patterns:
-            if pattern.search(stripped):
-                return True
-    return False
+    """Check if masked code has any assertion calls."""
+    patterns = [EXPECT_PATTERN, *ALTERNATIVE_ASSERTIONS, *(extra_patterns or [])]
+    return any(pattern.search(code) for pattern in patterns)
 
 
 def _analyze_file(
@@ -283,6 +223,8 @@ def _analyze_file(
     except Exception:
         return findings  # Skip files we can't read
 
+    masked = mask_source(content)
+
     # Find all test definitions
     for pattern in [TEST_DEFINITION_PATTERN, TEST_FUNCTION_PATTERN]:
         for match in pattern.finditer(content):
@@ -293,11 +235,15 @@ def _analyze_file(
             # Find opening brace position
             brace_start = match.end() - 1  # Pattern ends with {
 
+            if masked.code_only[brace_start] != "{":
+                continue  # Commented out, or quoted inside a string
+
             # Extract body
-            body, _ = _extract_test_body(content, brace_start)
+            span = _body_span(masked.code_only, brace_start)
+            body = masked.without_comments[span]
 
             # Check for empty body
-            if _is_empty_body(body):
+            if not body.strip():
                 findings.append(
                     BogusTestFinding(
                         file=rel_path,
@@ -322,7 +268,7 @@ def _analyze_file(
                 continue
 
             # Check for no assertions
-            if not _has_assertions(body, extra_assert_patterns):
+            if not _has_assertions(masked.code_only[span], extra_assert_patterns):
                 findings.append(
                     BogusTestFinding(
                         file=rel_path,

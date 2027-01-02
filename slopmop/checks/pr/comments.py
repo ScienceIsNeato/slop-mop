@@ -12,7 +12,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from slopmop.checks.base import (
     BaseCheck,
@@ -25,6 +25,9 @@ from slopmop.checks.base import (
 from slopmop.checks.pr.review_state import (
     fetch_blocking_review_state,
     no_threads_result,
+    query_pull_request,
+    unread_result,
+    with_body_findings,
 )
 from slopmop.checks.timeouts import PROBE_TIMEOUT, QUICK_COMMAND_TIMEOUT
 from slopmop.constants import NOT_A_GIT_REPO, action_buff_inspect_pr
@@ -34,6 +37,10 @@ from slopmop.core.run_context import current_run_level
 
 class _PendingReviewsError(Exception):
     """Raised when CI checks are still pending/queued for the PR HEAD commit."""
+
+
+class _ThreadsUnreadError(Exception):
+    """Raised when the review threads could not be read: not the same as none."""
 
 
 class PRCommentsCheck(BaseCheck):
@@ -466,72 +473,42 @@ class PRCommentsCheck(BaseCheck):
         }
         """
 
-        try:
-            result = subprocess.run(
-                [
-                    "gh",
-                    "api",
-                    "graphql",
-                    "-F",
-                    f"owner={owner}",
-                    "-F",
-                    f"name={repo}",
-                    "-F",
-                    f"number={pr_number}",
-                    "-f",
-                    f"query={graphql_query}",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=QUICK_COMMAND_TIMEOUT,
-                cwd=project_root,
+        pull_request = query_pull_request(
+            graphql_query, project_root, pr_number, owner, repo
+        )
+        if pull_request is None or not pull_request.get("reviewThreads"):
+            raise _ThreadsUnreadError
+        threads = cast(
+            List[Dict[str, Any]], pull_request["reviewThreads"].get("nodes") or []
+        )
+
+        unresolved: List[Dict[str, Any]] = []
+        for thread in threads:
+            comments = thread.get("comments", {}).get("nodes", [])
+            if thread.get("isResolved", True) or not comments:
+                continue
+            first_comment = comments[0]
+            author = first_comment.get("author", {}).get("login", "unknown")
+            # github-advanced-security threads are Code Scanning alerts
+            # surfaced as PR comments. Those are already tracked in the
+            # Security tab — and when slop-mop's own SARIF output is the
+            # source, re-flagging them here creates a feedback loop: we flag
+            # the comment → new SARIF alert → new gh-adv-sec comment → next
+            # run flags that.
+            if author == "github-advanced-security":
+                continue
+            unresolved.append(
+                {
+                    "thread_id": thread.get("id"),
+                    "is_outdated": thread.get("isOutdated", False),
+                    "body": first_comment.get("body", ""),
+                    "author": author,
+                    "path": first_comment.get("path"),
+                    "line": first_comment.get("line"),
+                    "created_at": first_comment.get("createdAt"),
+                }
             )
-
-            if result.returncode != 0:
-                return []
-
-            data = json.loads(result.stdout)
-            threads = (
-                data.get("data", {})
-                .get("repository", {})
-                .get("pullRequest", {})
-                .get("reviewThreads", {})
-                .get("nodes", [])
-            )
-
-            # Filter to unresolved threads
-            unresolved: List[Dict[str, Any]] = []
-            for thread in threads:
-                if not thread.get("isResolved", True):
-                    comments = thread.get("comments", {}).get("nodes", [])
-                    if comments:
-                        first_comment = comments[0]
-                        author = first_comment.get("author", {}).get("login", "unknown")
-                        # github-advanced-security threads are Code
-                        # Scanning alerts surfaced as PR comments.  Those
-                        # are already tracked in the Security tab — and
-                        # when slop-mop's own SARIF output is the source,
-                        # re-flagging them here creates a feedback loop:
-                        # we flag the comment → new SARIF alert → new
-                        # gh-adv-sec comment → next run flags that.
-                        if author == "github-advanced-security":
-                            continue
-                        unresolved.append(
-                            {
-                                "thread_id": thread.get("id"),
-                                "is_outdated": thread.get("isOutdated", False),
-                                "body": first_comment.get("body", ""),
-                                "author": author,
-                                "path": first_comment.get("path"),
-                                "line": first_comment.get("line"),
-                                "created_at": first_comment.get("createdAt"),
-                            }
-                        )
-
-            return unresolved
-
-        except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
-            return []
+        return unresolved
 
     def _get_blocking_review_state(
         self, project_root: str, pr_number: int, owner: str, repo: str
@@ -1111,6 +1088,10 @@ class PRCommentsCheck(BaseCheck):
                 duration=duration,
                 error=str(exc),
             )
+        except _ThreadsUnreadError:
+            return unread_result(
+                self, pr_number, "the review threads", time.time() - start_time
+            )
         duration = time.time() - start_time
 
         if not threads:
@@ -1118,7 +1099,7 @@ class PRCommentsCheck(BaseCheck):
                 self, project_root, pr_number, owner, repo, duration
             )
 
-        return self._result_with_unresolved_threads(
+        result = self._result_with_unresolved_threads(
             project_root=project_root,
             pr_number=pr_number,
             owner=owner,
@@ -1126,6 +1107,8 @@ class PRCommentsCheck(BaseCheck):
             threads=threads,
             duration=duration,
         )
+        state = self._get_blocking_review_state(project_root, pr_number, owner, repo)
+        return with_body_findings(result, pr_number, state)
 
     def _result_with_unresolved_threads(
         self,

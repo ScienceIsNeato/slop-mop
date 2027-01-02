@@ -17,6 +17,8 @@ with two off that apply, and running it again did not put that right.
 
 Commit gates could also skip git worktrees without a word.
 
+It also fixes the eight bugs that were still open in the backlog.
+
 ### Behavior changes
 
 - **Asking for a disabled gate now exits 1** — `sm swab -g <gate>` on a gate
@@ -67,8 +69,51 @@ Commit gates could also skip git worktrees without a word.
   Check the list init prints, and use `sm config --disable <gate>` to keep one
   off.
 
+- **Scope set for a category now reaches its gates** — `sm init`
+  used to write each gate's default scope into the config (`exclude_dirs: []`,
+  `include_paths: []` and so on), and those copies overrode the scope set above
+  them. A scope setting equal to the gate's default now counts as not set. No
+  file is rewritten. `test_dirs` can be set once for the whole project, and
+  `sm init` does that. **Upgrade note:** expect gates to start following scope
+  you had already written. A gate can no longer opt out of its category's scope
+  with an empty list; name the paths it should cover. (#383, #388, #391)
+- **Commits include what auto-fix repaired** — the hook fixed files and left the
+  repairs out of the commit, so the commit held the code that had failed. A
+  repaired file that was fully staged is now staged again. If only part of it
+  was staged, the commit stops and says so, because staging the rest would
+  commit changes you had held back. (#390)
+- **A gate pointed at code it cannot check now fails** — with `include_paths:
+  ["web"]` on a JavaScript gate and no `package.json`, the gate was skipped and
+  the run passed. This applies to paths set on the gate itself, not to ones it
+  inherits. The JavaScript test and coverage gates also warn about pages in
+  their `include_paths` with 15 or more lines of inline script, which tests
+  cannot import. (#381)
+- **`sm refit --finish` runs a full scour first** — it declared success from a
+  plan that left out gates skipped because another gate had failed. Gates that
+  fail go back on the plan, and plans now include the skipped ones. Scour and
+  swab JSON list them as `unchecked_gates`. (#380)
+- **`sm buff` only says "clean" when GitHub would merge the PR** — `status`,
+  `watch` and `inspect` report whether it can merge and what the branch rules
+  ask for. Conflicts, or a branch that is behind, exit 1. Waiting for an
+  approval still exits 0, with `overall_state` set to `merge_blocked` instead
+  of `clean`. (#386)
+- **Findings in the text of a review count as open feedback** — reviewers put
+  them there when GitHub refuses an inline comment. `sm buff resolve` accepts
+  the review's id and hides the review as resolved. (#386)
+
 ### Fixes
 
+- **Regex literals in JavaScript tests are read as regexes** — a quote or brace
+  inside one made `bogus-tests.js` misread the rest of the file and report
+  good tests as empty. Commented-out tests are no longer counted, and
+  `expect(` inside a string no longer passes for an assertion. (#379)
+- **The machine-wide commit hook stands down during a refit** — it blocked the
+  commits refit makes while gates still fail. It does so only in the repo being
+  refitted. To get this, run `sm commit-hooks install --global` again. (#299)
+- **`sm refit --start --json` reports its formatting commit** — the commit sha,
+  its files, and any outside the configured scope. (#360)
+- **A tracked file you deleted but did not stage no longer crashes gates** —
+  several tried to read it.
 - **`sm refit --start` no longer dies after two minutes** — the scour it runs
   had the 120-second limit meant for git and gh calls. Validation runs, and
   the commits and pushes that trigger one through a hook, now get an hour.

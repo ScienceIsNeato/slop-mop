@@ -242,6 +242,10 @@ sm config --enable myopia:vulnerability-blindness.py
 sm config --disable laziness:complexity-creep.py
 ```
 
+To limit which code gets checked, set `include_dirs`, `exclude_dirs` or
+`include_paths` on a category or on one gate. The gate's own setting wins. An
+empty list counts as not set, so it does not switch off the category's scope.
+
 Disabling a gate should be temporary. If a gate is wrong, tune it or file the
 bug. Don't just silence it and move on - that's how slop accumulates.
 
