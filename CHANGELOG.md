@@ -94,8 +94,9 @@ It also fixes the eight bugs that were still open in the backlog.
   swab JSON list them as `unchecked_gates`. (#380)
 - **`sm buff` only says "clean" when GitHub would merge the PR** — `status`,
   `watch` and `inspect` report whether it can merge and what the branch rules
-  ask for. Conflicts exit 1. Waiting for an approval still exits 0, with
-  `overall_state` set to `merge_blocked` instead of `clean`. (#386)
+  ask for. Conflicts, or a branch that is behind, exit 1. Waiting for an
+  approval still exits 0, with `overall_state` set to `merge_blocked` instead
+  of `clean`. (#386)
 - **Findings in the text of a review count as open feedback** — reviewers put
   them there when GitHub refuses an inline comment. `sm buff resolve` accepts
   the review's id and hides the review as resolved. (#386)

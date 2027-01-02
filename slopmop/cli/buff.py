@@ -16,12 +16,14 @@ from pathlib import Path
 from typing import Any, Optional, cast
 
 from slopmop.checks.timeouts import VALIDATION_RUN_TIMEOUT
+from slopmop.cli._buff_mergeability import NEEDS_WORK_STATES
 from slopmop.cli._buff_mergeability import fetch_mergeability as _fetch_mergeability
 from slopmop.cli.buff_common import fire_buff_hook as _fire_buff_hook
 from slopmop.cli.buff_common import get_branch_pr_number as _get_branch_pr_number
 from slopmop.cli.buff_common import get_current_branch as _get_current_branch
 from slopmop.cli.buff_common import get_repo_owner_name as _get_repo_owner_name
 from slopmop.cli.buff_common import get_repo_slug as _get_repo_slug
+from slopmop.cli.buff_common import print_unverified_feedback
 from slopmop.cli.buff_common import project_root_from_cwd as _project_root_from_cwd
 from slopmop.cli.buff_common import run_pr_feedback_gate as _run_pr_feedback_gate
 from slopmop.cli.buff_narration import (
@@ -614,9 +616,7 @@ def _cmd_buff_verify(pr_number: int | None) -> int:
             print(feedback_result.output)
         return 1
 
-    print("Buff verify error: could not verify unresolved PR feedback.")
-    if feedback_result.error:
-        print(f"ERROR: {feedback_result.error}")
+    print_unverified_feedback("Buff verify error", feedback_result)
     return 1
 
 
@@ -707,10 +707,8 @@ def _cmd_buff_iterate(pr_number: int | None) -> int:
 
     feedback_result = _run_pr_feedback_gate(resolved_pr_number, project_root)
 
-    if feedback_result.status == CheckStatus.ERROR:
-        print("Buff iterate error: could not inspect unresolved PR feedback.")
-        if feedback_result.error:
-            print(f"ERROR: {feedback_result.error}")
+    if feedback_result.status in (CheckStatus.ERROR, CheckStatus.WARNED):
+        print_unverified_feedback("Buff iterate error", feedback_result)
         return 1
 
     if feedback_result.status == CheckStatus.PASSED:
@@ -948,16 +946,14 @@ def _render_inspect_failure(
         print("Next step: run 'sm buff iterate' to take the highest-priority batch.")
         if feedback_result.output:
             print(feedback_result.output)
-    elif feedback_result.status == CheckStatus.ERROR:
-        print("Buff inspect failed: could not verify unresolved PR feedback.")
-        if feedback_result.error:
-            print(f"ERROR: {feedback_result.error}")
+    elif feedback_result.status in (CheckStatus.ERROR, CheckStatus.WARNED):
+        print_unverified_feedback("Buff inspect failed", feedback_result)
 
 
-def _has_conflicts(payload: dict[str, Any]) -> bool:
-    """Conflicts need work in the branch; other merge blocks wait on people."""
+def _branch_needs_work(payload: dict[str, Any]) -> bool:
+    """Conflicts and a stale base need work; other merge blocks wait on people."""
     merge = cast(dict[str, Any], payload.get("mergeability") or {})
-    return merge.get("state") == "dirty"
+    return str(merge.get("state")).upper() in NEEDS_WORK_STATES
 
 
 def _resolve_inspect_verdict(
@@ -976,6 +972,7 @@ def _resolve_inspect_verdict(
     feedback_blocking = feedback_result.status in {
         CheckStatus.FAILED,
         CheckStatus.ERROR,
+        CheckStatus.WARNED,  # GitHub did not answer, which is not "resolved".
     }
     scan_unavailable_obj = payload.get("scan_unavailable")
     scan_unavailable = bool(scan_unavailable_obj)
@@ -985,7 +982,7 @@ def _resolve_inspect_verdict(
         scan_kind = str(unavailable.get("kind") or "")
     scan_genuinely_absent = scan_unavailable and scan_kind == "no_workflow_run"
     scan_blocking = scan_exit != 0 and not scan_genuinely_absent
-    blocked = scan_blocking or feedback_blocking or _has_conflicts(payload)
+    blocked = scan_blocking or feedback_blocking or _branch_needs_work(payload)
     exit_code = 1 if blocked else 0
     return exit_code, scan_unavailable, scan_kind
 
@@ -1015,9 +1012,10 @@ def _render_inspect_result(
             feedback_result=feedback_result,
             json_output=False,
         )
-        if _has_conflicts(payload):
-            print("Buff inspect: the PR conflicts with its base branch.")
-            print("Next step: merge the base branch in, resolve, then push.")
+        if _branch_needs_work(payload):
+            reasons = "; ".join(payload["mergeability"]["reasons"])
+            print(f"Buff inspect: the PR cannot merge yet - {reasons}.")
+            print("Next step: merge the base branch in, then push.")
         return 1
 
     if scan_unavailable:

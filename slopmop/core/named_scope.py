@@ -15,6 +15,9 @@ from slopmop.core.gate_config import GateRef
 from slopmop.core.result import CheckResult, CheckStatus, Finding, FindingLevel
 from slopmop.utils import as_str_list, normalize_path_filter, path_in_scope
 
+#: Path segments that leave nothing out. ``.*`` is not one: it is hidden files.
+_EVERYTHING = {"", ".", "*", "**", "*.*"}
+
 
 def _named_for_gate(
     check: BaseCheck, project_root: str, config: Mapping[str, Any]
@@ -39,7 +42,7 @@ def _named_for_gate(
         for key in NAMING_KEYS
         for value in as_str_list(settings.get(key))
     ]
-    if any(set(path) <= set("./*") for path in named):
+    if any(set(path.split("/")) <= _EVERYTHING for path in named):
         return []
     return [path for path in named if _names_something(path, project_root)]
 

@@ -51,11 +51,12 @@ class _InlineScripts(HTMLParser):
                 self.first_line = self.getpos()[0]
 
 
-def _read(page: Path) -> str:
+def _read(page: Path) -> Optional[str]:
+    """The page's text, or None when it cannot be read."""
     try:
         return page.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return ""
+        return None
 
 
 def _scope(check: BaseCheck) -> List[str]:
@@ -81,11 +82,14 @@ def inline_script_cache_inputs(check: BaseCheck, project_root: str) -> Optional[
 
     if not _scope(check):
         return None
-    hasher = hashlib.sha256(compute_fingerprint(project_root).encode())
+    # The gate's own settings, wherever they came from, name what it reads.
+    fingerprint = compute_fingerprint(project_root, check.config)
+    hasher = hashlib.sha256(fingerprint.encode())
     hasher.update(json.dumps(check.config, sort_keys=True, default=str).encode())
     for name, page in _pages(check, project_root):
         hasher.update(f"page:{name}\n".encode())
-        hasher.update(_read(page).encode())
+        text = _read(page)
+        hasher.update(b"unreadable" if text is None else b"text:" + text.encode())
     return hasher.hexdigest()
 
 
@@ -101,8 +105,18 @@ def flag_inline_scripts(
         return result
     findings: List[Finding] = []
     for name, page in _pages(check, project_root):
+        text = _read(page)
+        if text is None:
+            findings.append(
+                Finding(
+                    message="could not be read, so it was not checked",
+                    level=FindingLevel.WARNING,
+                    file=name,
+                )
+            )
+            continue
         scripts = _InlineScripts()
-        scripts.feed(_read(page))
+        scripts.feed(text)
         if scripts.lines >= _MIN_LINES:
             findings.append(
                 Finding(
@@ -120,10 +134,16 @@ def flag_inline_scripts(
     result.status = CheckStatus.WARNED
     result.findings = [*result.findings, *findings]
     result.output = "\n".join(
-        [result.output, *(f"{f.file}:{f.line} - {f.message}" for f in findings)]
+        [
+            result.output,
+            *(
+                f"{f.file}{f':{f.line}' if f.line else ''} - {f.message}"
+                for f in findings
+            ),
+        ]
     ).strip()
     result.fix_suggestion = (
-        "Move the script into a .js file the page loads with <script src>, so "
-        "tests can import it."
+        "Move inline scripts into a .js file the page loads with <script src>, so "
+        "tests can import it. Make a page that could not be read readable."
     )
     return result

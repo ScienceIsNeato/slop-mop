@@ -66,11 +66,24 @@ def test_code_inside_a_template_stays_visible() -> None:
 
 
 @pytest.mark.parametrize(
-    "source", ["'abc", "`abc", "`a ${b", "/* abc", "x = /abc", "`a\\"]
+    ("source", "code"),
+    [
+        # A plain string ends with its line; a template or comment does not.
+        ("'abc\nKEEP()", "    \nKEEP()"),
+        ("`abc\nKEEP()", "    \n      "),
+        ("/* abc\nKEEP()", "      \n      "),
+        ("`a\\\nKEEP()", "   \n      "),
+        # What a template inserts is code, and a lone slash is a division.
+        ("`a ${b\nKEEP()", "     b\nKEEP()"),
+        ("x = /abc\nKEEP()", "x = /abc\nKEEP()"),
+    ],
 )
-def test_an_unfinished_literal_is_masked_to_the_end(source: str) -> None:
-    assert len(_code(source)) == len(source)
-    assert mask_source(source + "\nKEEP()").code_only.count("\n") == 1
+def test_an_unfinished_literal_hides_only_what_belongs_to_it(
+    source: str, code: str
+) -> None:
+    assert _code(source) == code
+    first_line = source.split("\n")[0]
+    assert _code(first_line) == code.split("\n")[0]
 
 
 def _bogus_js_status(tmp_path: Path, body: str) -> CheckStatus:

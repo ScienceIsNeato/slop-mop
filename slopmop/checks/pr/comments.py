@@ -27,6 +27,7 @@ from slopmop.checks.pr.review_state import (
     no_threads_result,
     query_pull_request,
     unread_result,
+    with_body_findings,
 )
 from slopmop.checks.timeouts import PROBE_TIMEOUT, QUICK_COMMAND_TIMEOUT
 from slopmop.constants import NOT_A_GIT_REPO, action_buff_inspect_pr
@@ -1098,7 +1099,7 @@ class PRCommentsCheck(BaseCheck):
                 self, project_root, pr_number, owner, repo, duration
             )
 
-        return self._result_with_unresolved_threads(
+        result = self._result_with_unresolved_threads(
             project_root=project_root,
             pr_number=pr_number,
             owner=owner,
@@ -1106,6 +1107,8 @@ class PRCommentsCheck(BaseCheck):
             threads=threads,
             duration=duration,
         )
+        state = self._get_blocking_review_state(project_root, pr_number, owner, repo)
+        return with_body_findings(result, pr_number, state)
 
     def _result_with_unresolved_threads(
         self,

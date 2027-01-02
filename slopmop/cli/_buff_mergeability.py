@@ -19,6 +19,8 @@ from slopmop.utils.proc import bounded_run
 _ATTEMPTS = 3
 _RETRY_SECONDS = 2
 
+#: Blocked by something in the branch, not by waiting for a person.
+NEEDS_WORK_STATES = ("BEHIND", "DIRTY")
 _STATE_REASONS = {
     "BEHIND": "the branch is behind its base and has to be updated",
     "DIRTY": "it conflicts with the base branch",
@@ -45,7 +47,7 @@ class Mergeability:
     @property
     def needs_work(self) -> bool:
         """Blocked by something in the branch, not by waiting for a person."""
-        return self.state == "DIRTY"
+        return self.state in NEEDS_WORK_STATES
 
     def as_dict(self) -> Dict[str, Any]:
         return {

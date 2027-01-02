@@ -77,6 +77,13 @@ class TestGatePointedAtCode:
         summary = _run_gate(python_repo_with_a_page, {"include_paths": [spelling]})
         assert summary.failed == 1
 
+    def test_hidden_folders_are_not_the_whole_repo(self, tmp_path: Path) -> None:
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        (tmp_path / ".site").mkdir()
+        (tmp_path / ".site" / "index.html").write_text("<p>hi</p>")
+        summary = _run_gate(tmp_path, {"include_paths": [".*/**"]})
+        assert summary.failed == 1
+
     @pytest.mark.parametrize(
         ("gate", "category"),
         [
@@ -85,6 +92,7 @@ class TestGatePointedAtCode:
             # The whole repo, or a folder that is not there, points at nothing.
             ({"include_dirs": [".", "web"]}, {}),
             ({"include_paths": ["**"]}, {}),
+            ({"include_paths": ["**/*.*"]}, {}),
             ({"include_paths": ["gone"]}, {}),
             ({"include_paths": ["web/*.htmx"]}, {}),
             # A category covers gates for every language.
@@ -141,7 +149,10 @@ def test_gates_that_need_it_are_held_back(tmp_path: Path) -> None:
 
 
 class TestInlineScripts:
-    @pytest.mark.parametrize("scope", ["web/*.html", "**/*.html", "**", ".", "./web/"])
+    @pytest.mark.parametrize(
+        "scope",
+        ["web/*.html", "**/*.html", "**", ".", "./web/", "web/[!_]*", "**/[!_]*.html"],
+    )
     def test_scope_can_be_a_pattern(self, tmp_path: Path, scope: str) -> None:
         page = f"<script>{LONG_SCRIPT}</script>"
         result = _flag(tmp_path, page, include_paths=[scope])
@@ -190,6 +201,27 @@ class TestInlineScripts:
         assert _flag(tmp_path, page, include_paths=[]).status is CheckStatus.PASSED
         excluded = _flag(tmp_path, page, exclude_dirs=["web"])
         assert excluded.status is CheckStatus.PASSED
+
+    def test_an_unreadable_page_is_not_an_empty_one(self, tmp_path: Path) -> None:
+        check = JavaScriptTestsCheck({"include_paths": ["web"]})
+        with patch.object(Path, "read_text", side_effect=PermissionError):
+            result = _flag(tmp_path, "<p>hi</p>")
+            unreadable = check.cache_inputs(str(tmp_path))
+        assert result.status is CheckStatus.WARNED
+        assert "web/index.html - could not be read" in result.output
+        assert check.cache_inputs(str(tmp_path)) != unreadable
+
+    def test_the_cache_sees_a_folder_named_outside_the_config_file(
+        self, tmp_path: Path
+    ) -> None:
+        # There is no .sb_config.json, as when pyproject.toml names the folder.
+        bundle = tmp_path / "dist" / "app.js"
+        bundle.parent.mkdir()
+        bundle.write_text("export const ok = true;\n")
+        check = JavaScriptTestsCheck({"include_paths": ["dist"]})
+        before = check.cache_inputs(str(tmp_path))
+        bundle.write_text("export const ok = false;\n")
+        assert check.cache_inputs(str(tmp_path)) != before
 
     def test_a_failure_is_left_alone(self, tmp_path: Path) -> None:
         page = f"<script>{LONG_SCRIPT}</script>"

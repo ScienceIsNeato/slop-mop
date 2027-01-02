@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, Optional, Set, cast
+from typing import Any, Dict, Iterable, Iterator, Optional, Set, Tuple, cast
 
 from slopmop.utils.proc import bounded_run
 
@@ -133,7 +133,8 @@ class StagedRepairs:
         try:
             # All of them first: if staging fails, the next attempt finds the
             # working copy repaired and has only this to go by.
-            pending = {**self._pending(), **self._staged_blobs(repaired)}
+            pending, elsewhere = self._pending()
+            pending = {**elsewhere, **pending, **self._staged_blobs(repaired)}
             self._remember(pending)
             if safe:
                 # -u touches only files git already tracks.
@@ -148,8 +149,8 @@ class StagedRepairs:
         if self._added:
             _say(f"🧹 slop-mop staged its repairs to {_listing(self._added)}")
         try:
-            pending = self._pending()
-            self._remember(pending)
+            pending, elsewhere = self._pending()
+            self._remember({**elsewhere, **pending})
         except (OSError, subprocess.SubprocessError) as exc:
             self._error = exc
             pending = {}
@@ -173,11 +174,18 @@ class StagedRepairs:
             )
         return not pending
 
-    def _pending(self) -> Dict[str, str]:
-        """Remembered files whose staged copy is still the unrepaired one."""
+    def _pending(self) -> Tuple[Dict[str, str], Dict[str, str]]:
+        """Remembered files still staged unrepaired, and those not in this commit.
+
+        ``git commit other.py`` leaves the stopped file staged for a later
+        commit, so its record has to outlive this one without blocking it.
+        """
         remembered = _load_pending(self._top / _PENDING_FILE)
         staged_now = self._staged_blobs(set(remembered) & self._staged)
-        return {p: blob for p, blob in staged_now.items() if remembered[p] == blob}
+        return (
+            {p: blob for p, blob in staged_now.items() if remembered[p] == blob},
+            {p: blob for p, blob in remembered.items() if p not in self._staged},
+        )
 
     def _remember(self, pending: Dict[str, str]) -> None:
         store = self._top / _PENDING_FILE

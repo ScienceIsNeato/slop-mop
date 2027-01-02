@@ -74,7 +74,8 @@ def _glob_match(path: str, pattern: str) -> bool:
             parts.append("[^/]")
             i += 1
         elif pattern[i] == "[":
-            # Character class — pass through verbatim to preserve [Bb], [^x], etc.
+            # Character class — passed through to preserve [Bb], [^x], etc.,
+            # except that a glob negates with ``!`` where a regex needs ``^``.
             j = i + 1
             if j < len(pattern) and pattern[j] in ("!", "^"):
                 j += 1
@@ -82,7 +83,10 @@ def _glob_match(path: str, pattern: str) -> bool:
                 j += 1  # ] immediately after opening bracket is a literal ]
             while j < len(pattern) and pattern[j] != "]":
                 j += 1
-            parts.append(pattern[i : j + 1])
+            chars = pattern[i + 1 : j + 1]
+            if chars.startswith("!"):
+                chars = f"^/{chars[1:]}"  # never a path separator
+            parts.append(f"[{chars}")
             i = j + 1
         else:
             parts.append(re.escape(pattern[i]))

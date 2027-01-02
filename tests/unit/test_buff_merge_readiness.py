@@ -81,10 +81,15 @@ class TestReadingMergeability:
         assert "it is a draft" in merge.describe()
         assert merge.needs_work is (state == "DIRTY")
 
-    def test_conflicts_need_work(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_conflicts_and_a_stale_base_need_work(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         _gh(monkeypatch, None, "DIRTY")
         merge = fetch_mergeability("/r", "o/r", 1)
         assert merge.needs_work and "conflicts" in merge.describe()
+        _gh(monkeypatch, None, "BEHIND")
+        merge = fetch_mergeability("/r", "o/r", 1)
+        assert merge.needs_work and "behind" in merge.describe()
 
     def test_it_waits_while_github_is_still_working_it_out(
         self, monkeypatch: pytest.MonkeyPatch
@@ -105,6 +110,7 @@ class TestReadingMergeability:
 
 BLOCKED = Mergeability("BLOCKED", False, ("it still needs an approving review",))
 CONFLICT = Mergeability("DIRTY", False, ("it conflicts with the base branch",))
+BEHIND = Mergeability("BEHIND", False, ("the branch is behind its base",))
 UNKNOWN = Mergeability("UNKNOWN", None)
 GREEN = [{"name": "ci", "state": "SUCCESS", "bucket": "pass"}]
 
@@ -115,6 +121,7 @@ GREEN = [{"name": "ci", "state": "SUCCESS", "bucket": "pass"}]
         (Mergeability("CLEAN", True), GREEN, "clean", 0),
         (BLOCKED, GREEN, "merge_blocked", 0),
         (CONFLICT, GREEN, "merge_blocked", 1),
+        (BEHIND, GREEN, "merge_blocked", 1),
         (UNKNOWN, GREEN, "merge_unknown", 0),
         # Conflicts keep GitHub from starting CI at all.
         (CONFLICT, [], "merge_blocked", 1),
@@ -167,11 +174,62 @@ def test_inspect_does_not_call_a_blocked_pr_clean(
     assert "Merge: blocked - it still needs an approving review" in out
 
 
-@pytest.mark.parametrize(("merge", "expected"), [(BLOCKED, 0), (CONFLICT, 1)])
-def test_inspect_fails_on_conflicts_only(merge: Mergeability, expected: int) -> None:
+@pytest.mark.parametrize(
+    ("merge", "expected"), [(BLOCKED, 0), (CONFLICT, 1), (BEHIND, 1)]
+)
+def test_inspect_fails_when_the_branch_needs_work(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    merge: Mergeability,
+    expected: int,
+) -> None:
+    monkeypatch.setattr(buff_mod, "_print_inspect_output", Mock())
     passed = make_feedback_result(CheckStatus.PASSED)
-    payload = {"mergeability": merge.as_dict()}
+    payload = {"mergeability": {**merge.as_dict(), "detail": merge.describe()}}
     assert buff_mod._resolve_inspect_verdict(0, payload, passed)[0] == expected
+    buff_mod._render_inspect_result(
+        exit_code=expected,
+        scan_unavailable=False,
+        scan_kind="",
+        scan_exit=0,
+        payload=payload,
+        feedback_result=passed,
+    )
+    out = capsys.readouterr().out
+    assert (f"cannot merge yet - {merge.reasons[0]}" in out) is bool(expected)
+
+
+def test_unread_feedback_is_an_error_that_says_what_to_do(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unread = review_state.unread_result(
+        PRCommentsCheck({}), 84, "the review threads", 0.1
+    )
+    monkeypatch.setattr(buff_mod, "_run_pr_feedback_gate", lambda *_a: unread)
+    monkeypatch.setattr(buff_mod, "_get_repo_slug", lambda *_a: "o/r")
+    monkeypatch.setattr(buff_mod, "resolve_pr_number", lambda *_a: 84)
+
+    def inspect() -> int:
+        exit_code = buff_mod._resolve_inspect_verdict(0, {}, unread)[0]
+        buff_mod._render_inspect_failure(
+            scan_exit=0,
+            scan_unavailable=False,
+            scan_kind="",
+            feedback_result=unread,
+            json_output=False,
+        )
+        return exit_code
+
+    for command in (
+        lambda: buff_mod._cmd_buff_verify(84),
+        lambda: buff_mod._cmd_buff_iterate(84),
+        lambda: status_mod._render_status_feedback_blocker(unread, no_checks=False),
+        inspect,
+    ):
+        assert command() == 1
+        out = capsys.readouterr().out
+        assert "the review threads could not be read" in out
+        assert "gh auth status" in out
 
 
 def _review_holding(
@@ -240,6 +298,33 @@ class TestFindingsInReviewText:
         result = check.run(str(tmp_path))
         assert result.status is CheckStatus.FAILED
         assert "sm buff resolve 7 PRR_1" in result.output
+
+    @pytest.mark.parametrize("blocker", ["verdict", "thread"])
+    def test_it_is_listed_next_to_another_blocker(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, blocker: str
+    ) -> None:
+        check = PRCommentsCheck({})
+        thread = {"thread_id": "PRRT_1", "body": "fix", "author": "a", "path": "a.py"}
+        state: Dict[str, Any] = {
+            "available": True,
+            "decision": "CHANGES_REQUESTED" if blocker == "verdict" else "",
+            "reviews": [],
+            "body_findings": open_body_findings([_review_holding(OUTSIDE)]),
+        }
+        threads = [thread] if blocker == "thread" else []
+        monkeypatch.setattr(check, "_detect_pr_number", lambda *_a: 7)
+        monkeypatch.setattr(check, "_get_repo_info", lambda *_a: ("o", "r"))
+        monkeypatch.setattr(check, "_get_unresolved_threads", lambda *_a: threads)
+        monkeypatch.setattr(check, "_get_blocking_review_state", lambda *_a: state)
+        result = check.run(str(tmp_path))
+        assert result.status is CheckStatus.FAILED
+        assert "sm buff resolve 7 PRR_1" in result.output
+        assert "1 in review text" in str(result.status_detail)
+        assert len(result.findings) == 2
+
+        state["available"] = False
+        if blocker == "thread":
+            assert "reviews could not be read" in check.run(str(tmp_path)).output
 
     def _pages(
         self, monkeypatch: pytest.MonkeyPatch, older: Optional[Dict[str, Any]]

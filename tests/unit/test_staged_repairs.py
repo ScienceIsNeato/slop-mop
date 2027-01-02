@@ -62,7 +62,7 @@ def hooked(commit_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     sm = tmp_path / "bin" / "sm"
     sm.parent.mkdir()
     sm.write_text(
-        f'#!/bin/sh\nPYTHONPATH="{source}" exec "{sys.executable}" -P '
+        f'#!/bin/sh\nPYTHONPATH="{source}" exec "{sys.executable}" '
         '-m slopmop.sm "$@" --auto-fix -g laziness:sloppy-formatting.py\n'
     )
     sm.chmod(0o755)
@@ -124,11 +124,24 @@ def test_a_commit_of_named_files_stops_once(hooked: Path, git: Git) -> None:
     assert git("status", "--porcelain").stdout == ""
 
 
-def _tracker(commit_repo: Path, monkeypatch: pytest.MonkeyPatch) -> StagedRepairs:
-    monkeypatch.setenv("GIT_INDEX_FILE", str(commit_repo / ".git" / "index"))
-    tracker = StagedRepairs.for_this_commit(commit_repo)
-    assert tracker is not None
-    return tracker
+def test_committing_another_file_does_not_forget_a_stopped_one(
+    hooked: Path, git: Git
+) -> None:
+    (hooked / "a.py").write_text(UGLY)
+    git("add", "a.py")
+    (hooked / "a.py").write_text(UGLY + "\n\nleft_out = 1\n")
+    assert git("commit", "-m", "x").returncode != 0
+
+    (hooked / "kept.py").write_text(TIDY + "\n\nmore = 1\n")
+    other = git("commit", "-m", "x", "kept.py")
+    assert other.returncode == 0, other.stderr
+
+    stopped = git("commit", "-m", "x")
+    assert stopped.returncode != 0
+    assert "a.py" in stopped.stderr
+    git("add", "a.py")
+    assert git("commit", "-m", "x").returncode == 0
+    assert git("show", "HEAD:a.py").stdout.startswith(TIDY)
 
 
 def test_outside_a_commit_hook_nothing_is_tracked(commit_repo: Path) -> None:
@@ -216,6 +229,22 @@ def test_a_repair_that_was_not_staged_still_stops_the_next_attempt(
     assert "kept.py" in str(retry.blocked_reason)
     git("add", "kept.py")
     assert _tracker(commit_repo, monkeypatch).settle() is True
+
+
+def test_a_repair_to_another_file_does_not_forget_a_stopped_one(
+    commit_repo: Path, git: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = commit_repo / ".slopmop" / "unstaged-repairs.json"
+    store.parent.mkdir(exist_ok=True)
+    store.write_text(json.dumps({"stopped.py": "abc"}))
+    (commit_repo / "kept.py").write_text(UGLY)
+    git("add", "kept.py")
+    tracker = _tracker(commit_repo, monkeypatch)
+    with tracker.watch():
+        (commit_repo / "kept.py").write_text(TIDY + "# fixed\n")
+    assert json.loads(store.read_text()) == {"stopped.py": "abc"}
+    assert tracker.settle() is True
+    assert json.loads(store.read_text()) == {"stopped.py": "abc"}
 
 
 def test_an_edit_made_during_the_hook_is_not_staged_with_a_repair(

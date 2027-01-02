@@ -11,6 +11,7 @@ from slopmop.cli._buff_mergeability import fetch_mergeability as _fetch_mergeabi
 from slopmop.cli.buff_common import fire_buff_hook as _fire_buff_hook
 from slopmop.cli.buff_common import get_current_branch as _get_current_branch
 from slopmop.cli.buff_common import get_repo_slug as _get_repo_slug
+from slopmop.cli.buff_common import print_unverified_feedback
 from slopmop.cli.buff_common import project_root_from_cwd as _project_root_from_cwd
 from slopmop.cli.buff_common import run_pr_feedback_gate as _run_pr_feedback_gate
 from slopmop.cli.buff_common import suggest_stale_pr_fix as _suggest_stale_pr_fix
@@ -77,7 +78,7 @@ def _merge_verdict(merge: Mergeability, otherwise: str) -> tuple[int, Status, st
     """Exit code, status and overall state once buff's own checks are clean.
 
     Waiting for an approval is not a failure: nothing in the branch can fix it.
-    Conflicts are. An answer GitHub did not give is never reported as clean.
+    Conflicts are, and so is a branch that is behind. An answer GitHub did not give is never reported as clean.
     """
     if merge.needs_work:
         return 1, Status.FAIL, "merge_blocked"
@@ -106,9 +107,7 @@ def _render_status_feedback_blocker(
         print("Next step: run 'sm buff inspect' to take the next review batch.")
         return 1
 
-    print("Buff status error: could not verify unresolved PR feedback.")
-    if feedback_result.error:
-        print(f"ERROR: {feedback_result.error}")
+    print_unverified_feedback("Buff status error", feedback_result)
     return 1
 
 

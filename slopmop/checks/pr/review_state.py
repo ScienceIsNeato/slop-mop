@@ -356,6 +356,28 @@ def unread_result(
     )
 
 
+def with_body_findings(
+    result: CheckResult, pr_number: int, review_state: Dict[str, Any]
+) -> CheckResult:
+    """Add findings written in review text to a result that is blocked anyway.
+
+    Left out, they would only come to light once the first blocker was cleared.
+    """
+    if not is_available(review_state):
+        result.output += "\n\nThe text of the reviews could not be read."
+        return result
+    in_text = cast(List[Dict[str, Any]], review_state.get("body_findings") or [])
+    if in_text:
+        count = f"{sum(int(r['count']) for r in in_text)} in review text"
+        result.output += f"\n\n{describe_body_findings(pr_number, in_text)}"
+        result.findings = [
+            *result.findings,
+            *body_findings_as_findings(pr_number, in_text),
+        ]
+        result.status_detail = ", ".join(filter(None, [result.status_detail, count]))
+    return result
+
+
 def no_threads_result(
     check: Any,
     project_root: str,
@@ -417,10 +439,11 @@ def no_threads_result(
         f"PR #{pr_number}: changes requested"
         f"{' (stale)' if stale_only else ''} — {suffix}"
     )
-    return check._create_result(
+    result = check._create_result(
         status=status,
         duration=duration,
         output=f"{headline}\n\n{describe_blocking_reviews(pr_number, review_state)}",
         fix_suggestion=remediation(reviews),
         findings=review_findings(pr_number, review_state),
     )
+    return with_body_findings(result, pr_number, review_state)
