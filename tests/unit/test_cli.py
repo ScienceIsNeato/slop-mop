@@ -270,7 +270,11 @@ class TestCmdInitNonInteractiveDetection:
         (tmp_path / ".secrets.baseline").write_text("{}")
         args = self._make_args(tmp_path, non_interactive=True)
 
-        with patch("slopmop.cli.status.run_status", return_value=0):
+        # init leaves out a gate whose tool is missing, and semgrep often is.
+        with (
+            patch("slopmop.cli.status.run_status", return_value=0),
+            patch("slopmop.cli.detection.find_tool", return_value="/bin/tool"),
+        ):
             from slopmop.cli.init import cmd_init
 
             result = cmd_init(args)

@@ -301,6 +301,8 @@ class DockerManager:
             f"git checkout {checkout_target} 2>&1 "
             f"|| {{ echo 'BRANCH_CHECKOUT_FAILED'; exit {CHECKOUT_FAILED_EXIT}; }}; "
             f"cp -r /slopmop-src {_CONTAINER_BUILD_DIR} 2>&1 "
+            # A build/ left in the checkout would be installed over the source.
+            f"&& rm -rf {_CONTAINER_BUILD_DIR}/build "
             f"&& pip install {_CONTAINER_BUILD_DIR} --quiet 2>&1 "
             f"|| {{ echo 'SLOPMOP_INSTALL_FAILED'; exit {INSTALL_FAILED_EXIT}; }}; "
             f"[ -f .sb_config.json ] && cp .sb_config.json {_CONTAINER_CONFIG_BACKUP}; "
@@ -468,6 +470,8 @@ class DockerManager:
 
         install_preamble = (
             f"cp -r /slopmop-src {_CONTAINER_BUILD_DIR} 2>&1 "
+            # A build/ left in the checkout would be installed over the source.
+            f"&& rm -rf {_CONTAINER_BUILD_DIR}/build "
             f"&& pip install {_CONTAINER_BUILD_DIR} --quiet 2>&1 "
             f"|| {{ echo 'SLOPMOP_INSTALL_FAILED'; exit {INSTALL_FAILED_EXIT}; }}; "
         )

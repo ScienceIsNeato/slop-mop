@@ -129,6 +129,10 @@ It also fixes the eight bugs that were still open in the backlog.
 - **A missing ESLint config is reported as that** — it was reported as
   unparseable JSON, and the suggested fix was a command that fails the same
   way. Other ESLint startup errors now show what ESLint said. (#398)
+- **Unused files and dependencies found by knip are listed** — current knip
+  versions report them in a shape slop-mop did not read, so the JavaScript
+  dead-code gate showed raw JSON as if knip had crashed. If there were other
+  findings too, these were left out without a word.
 - **ESLint and Prettier leave Python virtualenvs alone** — files inside
   `.venv` failed the gate, and auto-fix reformatted them. (#399)
 - **Python tools are found in a pipx install** — flake8, vulture and radon sit
